@@ -429,7 +429,10 @@ def doctor(config: str | None = None, online: bool = False) -> Report:
     # model (Claude via Anthropic API, Microsoft Foundry or Amazon Bedrock)
     from .llm import check as llm_check
     ok, detail = llm_check(base.llm, live=online)
-    (r.ok if ok else r.fail)("llm", detail, "" if ok else "see the llm block in config/lodestar.yaml and docs/DEPLOY_*.md")
+    if ok:
+        r.ok("llm", detail)
+    else:
+        r.fail("llm", detail, "see the llm block in config/lodestar.yaml and docs/DEPLOY_AZURE.md / DEPLOY_AWS.md")
     # production settings
     if live:
         if len(os.environ.get("LODESTAR_SESSION_SECRET", "")) < 32:
@@ -441,7 +444,7 @@ def doctor(config: str | None = None, online: bool = False) -> Report:
         for ch in ("slack", "teams"):
             c = ((raw.get("chatops") or {}).get(ch) or {})
             if c and c.get("enabled", True) and any(c.get(k) for k in ("signing_secret", "outgoing_webhook_token")) \
-                    and str(c.get("default_role", "exec")) != "none":
+                    and c.get("default_role", "exec") not in (None, "", "none"):
                 r.warn("chatops", f"{ch}: users not in user_roles get the '{c.get('default_role', 'exec')}' role",
                        f"set chatops.{ch}.default_role: none and list people in user_roles")
     # network

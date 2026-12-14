@@ -91,3 +91,12 @@ def test_misconfiguration_falls_back_and_is_reported(monkeypatch):
     monkeypatch.setenv("LODESTAR_LLM_PROVIDER", "nonsense")
     ok, detail = llm.check({"provider": "none"})
     assert not ok and "provider" in detail
+
+
+def test_doctor_runs_with_llm_check(tmp_path, monkeypatch):
+    from lodestar.onboarding import doctor
+    monkeypatch.setenv("LODESTAR_LLM_PROVIDER", "bedrock")
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    text = doctor(None, online=False).render()
+    assert "llm" in text
