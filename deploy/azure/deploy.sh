@@ -42,7 +42,7 @@ settings = os.environ.get("SETTINGS") or "$HERE/settings.json"
 if os.path.exists(settings):
     extra = json.load(open(settings))
     p["extraEnv"] = {"value": extra.get("env", {})}
-    p["extraSecrets"] = {"value": extra.get("secrets", {})}
+    p["extraSecretRefs"] = {"value": extra.get("secrets", {})}
 json.dump({"\$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
            "contentVersion": "1.0.0.0", "parameters": p}, open(sys.argv[1], "w"))
 PY

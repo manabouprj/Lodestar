@@ -71,7 +71,7 @@ param postgresTier string = 'Burstable'
 param extraEnv object = {}
 
 @description('Connector / SSO secrets as {ENV_VAR: key-vault-secret-name}. Add the secrets to Key Vault first.')
-param extraSecrets object = {}
+param extraSecretRefs object = {}
 
 var suffix = uniqueString(resourceGroup().id, name)
 var kvName = take('${name}kv${suffix}', 24)
@@ -203,7 +203,8 @@ resource env 'Microsoft.App/managedEnvironments@2024-03-01' = {
   }
 }
 
-var kvUri = kv.properties.vaultUri
+// built from the name (not kv.properties) so the loops below can use it at the start of the deployment
+var kvUri = 'https://${kvName}${environment().suffixes.keyvaultDns}/'
 var appSecrets = [
   { name: 'api-keys', keyVaultUrl: '${kvUri}secrets/api-keys', identity: identity.id }
   { name: 'webhook-secret', keyVaultUrl: '${kvUri}secrets/webhook-secret', identity: identity.id }
@@ -212,7 +213,7 @@ var appSecrets = [
   { name: 'db-password', keyVaultUrl: '${kvUri}secrets/db-password', identity: identity.id }
   { name: 'anthropic-api-key', keyVaultUrl: '${kvUri}secrets/anthropic-api-key', identity: identity.id }
 ]
-var extraAppSecrets = [for x in items(extraSecrets): {
+var extraAppSecrets = [for x in items(extraSecretRefs): {
   name: toLower(replace(x.value, '_', '-'))
   keyVaultUrl: '${kvUri}secrets/${x.value}'
   identity: identity.id
@@ -220,7 +221,7 @@ var extraAppSecrets = [for x in items(extraSecrets): {
 var allSecrets = concat(appSecrets, extraAppSecrets)
 // for-expressions must be variable values, so these are built here and joined below
 var extraEnvVars = [for e in items(extraEnv): { name: e.key, value: string(e.value) }]
-var extraSecretVars = [for x in items(extraSecrets): { name: x.key, secretRef: toLower(replace(x.value, '_', '-')) }]
+var extraSecretVars = [for x in items(extraSecretRefs): { name: x.key, secretRef: toLower(replace(x.value, '_', '-')) }]
 
 var publicUrl = empty(customPublicUrl) ? 'https://${apiAppName}.${env.properties.defaultDomain}' : customPublicUrl
 var commonEnv = concat([
