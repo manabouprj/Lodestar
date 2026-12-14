@@ -314,16 +314,19 @@ def doctor(config: str | None = None, online: bool = False) -> Report:
         r.fail("secrets", "webhook connectors configured but LODESTAR_WEBHOOK_SECRET is empty", "set it in .env")
     if live and not os.environ.get("LODESTAR_METRICS_TOKEN"):
         r.warn("ops", "LODESTAR_METRICS_TOKEN not set - /metrics disabled", "set it to enable Prometheus scraping")
-    if live and not (raw.get("ops") or {}).get("backup_dir"):
+    if live and not base.database_url and not (raw.get("ops") or {}).get("backup_dir"):
         r.warn("ops", "no ops.backup_dir - nightly backups are off", "set ops.backup_dir and keep copies off the host")
     # store
-    from .store import Store
+    from .store import open_store
     try:
-        store = Store(base.sqlite_path)
+        store = open_store(base)
         store.ping()
-        r.ok("store", f"{base.sqlite_path} writable, schema v{store.schema_version()}")
+        r.ok("store", f"{store.backend} {store.location} writable, schema v{store.schema_version()}")
     except Exception as exc:
-        r.fail("store", f"cannot open {base.sqlite_path}: {exc}", "check the folder exists and is writable")
+        where = "the PostgreSQL database (LODESTAR_DATABASE_URL)" if base.database_url else str(base.sqlite_path)
+        r.fail("store", f"cannot open {where}: {type(exc).__name__}",
+               "check the database URL, firewall / private endpoint and credentials" if base.database_url
+               else "check the folder exists and is writable")
         return r
     # per organisation
     for t in tenants:

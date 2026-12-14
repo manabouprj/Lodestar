@@ -195,14 +195,14 @@ def sanity_check(settings, domain: str | None = None, full: bool = False, store=
     from .agents.connectors import build_connector_agents
     from .agents.core import AssetContextAgent, DataQualityAgent
     from .orchestrator import load_dataset
-    from .store import Store
+    from .store import open_store
     from .verticals import load_vertical
     agents = [a for a in build_connector_agents(settings, 4) if domain in (None, a.spec.domain.value)]
     dataset = load_dataset(settings.demo_dataset) if settings.mode == "demo" else None
     if dataset:
         settings.org_name = dataset.get("org_name", settings.org_name)
     now = datetime.now(timezone.utc)
-    store = store or Store(settings.sqlite_path)
+    store = store or open_store(settings)
     ctx = AgentContext(settings=settings, vertical=load_vertical(dataset.get("vertical") if dataset else settings.vertical),
                        now=now, dataset=dataset, store=store, dry_run=True, force=True, ignore_cursor=full)
     st = PipelineState()

@@ -40,7 +40,7 @@ from ..dashboard import build_payload
 from ..itsm import submit_once
 from ..models import Domain, Horizon, PipelineResult, Status
 from ..reporting import render
-from ..store import Store
+from ..store import Store, open_store
 from ..web import render_dashboard, slug
 from .auth import (
     CSRF_COOKIE,
@@ -77,7 +77,7 @@ def tenant(org_key: str | None) -> Settings:
 @lru_cache(maxsize=1)
 def get_store() -> Store:
     s = get_settings()
-    return Store(s.sqlite_path, keep_runs=int((s.raw.get("storage") or {}).get("keep_runs", 5)))
+    return open_store(s)
 
 
 @lru_cache(maxsize=1)

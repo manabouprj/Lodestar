@@ -20,7 +20,10 @@ from .scoring import ScoringConfig
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV_RE = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
-SECRET_KEY_RE = re.compile(r"(secret|password|token|api_key|apikey|access_key|private_key|webhook_url|workflow_url)", re.I)
+SECRET_KEY_RE = re.compile(r"(secret|password|token|api_key|apikey|access_key|private_key|webhook_url|workflow_url|database_url)",
+                           re.I)
+
+NOT_SECRET_RE = re.compile(r"(max_tokens|_tokens_|token_url|token_endpoint)", re.I)   # counts and public endpoints
 
 
 class ConfigError(ValueError):
@@ -32,7 +35,8 @@ def _resolve_env(value: Any, path: str = "") -> Any:
         out = {}
         for k, v in value.items():
             child = f"{path}.{k}" if path else str(k)
-            if SECRET_KEY_RE.search(str(k)) and isinstance(v, str) and v and not ENV_RE.fullmatch(v.strip()):
+            if SECRET_KEY_RE.search(str(k)) and not NOT_SECRET_RE.search(str(k)) and isinstance(v, str) and v \
+                    and not ENV_RE.fullmatch(v.strip()):
                 raise ConfigError(
                     f"Literal secret found at '{child}'. Use an environment reference like ${{MY_SECRET}}."
                 )
@@ -88,6 +92,7 @@ class Settings:
     itsm: dict[str, Any]
     raw: dict[str, Any]
     chatops: dict[str, Any] = field(default_factory=dict)
+    database_url: str | None = None      # PostgreSQL (cloud); None = the SQLite file at sqlite_path
 
     def path(self, p: str | Path) -> Path:
         p = Path(p)
@@ -205,6 +210,17 @@ def load_tenants(path: str | Path | None = None, overrides: dict[str, Any] | Non
     return out
 
 
+def _database_url(raw: dict[str, Any]) -> str | None:
+    """storage.database_url (an ${ENV} reference) or env LODESTAR_DATABASE_URL; must be a PostgreSQL URL."""
+    url = str((raw.get("storage") or {}).get("database_url") or os.environ.get("LODESTAR_DATABASE_URL") or "").strip()
+    if not url:
+        return None
+    if url.split("://", 1)[0] not in ("postgres", "postgresql"):
+        raise ConfigError("storage.database_url / LODESTAR_DATABASE_URL must be a postgresql:// URL "
+                          "(leave it empty to use the SQLite file at storage.sqlite_path)")
+    return url
+
+
 def settings_from_raw(raw: dict[str, Any]) -> Settings:
     raw = _resolve_env(raw)
 
@@ -250,6 +266,7 @@ def settings_from_raw(raw: dict[str, Any]) -> Settings:
         mode=mode,
         deployment_phase=phase,
         sqlite_path=opt_path((raw.get("storage") or {}).get("sqlite_path", "data/lodestar.db")),
+        database_url=_database_url(raw),
         demo_dataset=opt_path((raw.get("demo") or {}).get("dataset")),
         assets_path=opt_path((raw.get("assets") or {}).get("path")),
         reports_dir=opt_path((raw.get("reporting") or {}).get("output_dir", "reports")),

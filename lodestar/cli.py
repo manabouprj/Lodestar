@@ -98,10 +98,10 @@ def cmd_run(args) -> int:
 
 def cmd_report(args) -> int:
     from .reporting import write_reports
-    from .store import Store
+    from .store import open_store
     from .web import slug
     s = _settings(args)
-    store = Store(s.sqlite_path)
+    store = open_store(s)
     orgs = [o for o in store.list_orgs() if not args.org or slug(o) == args.org]
     if not orgs:
         print("No results in store. Run `python -m lodestar run` first.", file=sys.stderr)
@@ -115,10 +115,10 @@ def cmd_report(args) -> int:
 
 def cmd_export(args) -> int:
     from .dashboard import build_payload
-    from .store import Store
+    from .store import open_store
     from .web import render_dashboard
     s = _settings(args)
-    store = Store(s.sqlite_path)
+    store = open_store(s)
     payloads = [build_payload(store.latest_result(o)) for o in store.list_orgs()]
     payloads.sort(key=lambda p: (p["vertical_id"] != "banking", p["org"]))
     out = Path(args.out)
@@ -133,9 +133,9 @@ def cmd_demo(args) -> int:
     from .demo.generator import ORGS, generate
     from .orchestrator import Orchestrator
     from .reporting import write_reports
-    from .store import Store
+    from .store import open_store
     base = load_settings(getattr(args, "config", None), overrides={"mode": "demo"})
-    store = Store(base.sqlite_path)
+    store = open_store(base)
     as_of = datetime.fromisoformat(args.as_of).replace(tzinfo=timezone.utc) if args.as_of else None
     print("LODESTAR demo - generating fictional organisations for 8 industries")
     for v in ORGS:
@@ -173,10 +173,10 @@ def cmd_schedule(args) -> int:
 
     from .orchestrator import Orchestrator
     from .reporting import write_reports
-    from .store import LockBusy, Store
+    from .store import LockBusy, open_store
     tenants = _tenants(args)
     base = tenants[0]
-    store = Store(base.sqlite_path, keep_runs=int((base.raw.get("storage") or {}).get("keep_runs", 5)))
+    store = open_store(base)
     last_report_day: dict[str, object] = {}
     last_brief_day: dict[str, object] = {}
     last_maint = None
@@ -239,7 +239,7 @@ def cmd_schedule(args) -> int:
                 ops = base.raw.get("ops") or {}
                 pruned = store.prune(**{k: v for k, v in (ops.get("retention") or {}).items()})
                 print(f"  maintenance: pruned {pruned}", flush=True)
-                if ops.get("backup_dir"):
+                if ops.get("backup_dir") and not store.pg:      # PostgreSQL: the database service backs up
                     dest = base.path(ops["backup_dir"]) / f"lodestar-{datetime.now():%Y%m%d}.db"
                     store.backup(dest)
                     _rotate_backups(dest.parent, int(ops.get("backup_keep", 14)))
@@ -260,10 +260,15 @@ def _rotate_backups(folder: Path, keep: int) -> None:
 
 def cmd_backup(args) -> int:
     """Consistent online backup of the store (safe while the API and scheduler run)."""
-    from .store import Store
+    from .store import open_store
     s = _settings(args)
     dest = Path(args.out) if args.out else s.path("data/backups") / f"lodestar-{datetime.now():%Y%m%d-%H%M%S}.db"
-    out = Store(s.sqlite_path).backup(dest)
+    store = open_store(s)
+    if store.pg:
+        print("PostgreSQL store: use the database service's backups (Azure Database for PostgreSQL / Amazon RDS "
+              "automated backups and point-in-time restore) or pg_dump.", file=sys.stderr)
+        return 2
+    out = store.backup(dest)
     print(f"backup written: {out} ({out.stat().st_size // 1024} KB). Restore: stop LODESTAR, copy it over "
           f"{s.sqlite_path}, start LODESTAR.")
     return 0
@@ -271,9 +276,9 @@ def cmd_backup(args) -> int:
 
 def _latest(s, org_slug=None):
     from .decisions import overlay
-    from .store import Store
+    from .store import open_store
     from .web import slug
-    store = Store(s.sqlite_path)
+    store = open_store(s)
     orgs = [o for o in store.list_orgs() if not org_slug or slug(o) == org_slug]
     if not orgs:
         raise SystemExit("No results in store. Run `python -m lodestar run` (or `demo`) first.")
@@ -399,9 +404,9 @@ def cmd_test_connector(args) -> int:
         print(f"Connector '{domain.value}' is not enabled in {s.raw.get('_path', 'config')}. Add it under connectors:.", file=sys.stderr)
         return 2
     dataset = load_dataset(s.demo_dataset) if s.mode == "demo" else None
-    from .store import Store
+    from .store import open_store
     ctx = AgentContext(settings=s, vertical=load_vertical(dataset.get("vertical") if dataset else s.vertical),
-                       now=datetime.now(timezone.utc), dataset=dataset, store=Store(s.sqlite_path), dry_run=True, force=True)
+                       now=datetime.now(timezone.utc), dataset=dataset, store=open_store(s), dry_run=True, force=True)
     st = PipelineState()
     for agent in (AssetContextAgent(), agents[0], DataQualityAgent()):
         st = agent(ctx, st)
@@ -481,12 +486,12 @@ def cmd_mcp(args) -> int:
     from .api.auth import Principal
     from .config import load_tenants
     from .mcp_server import Hub, run_stdio
-    from .store import Store
+    from .store import open_store
     base = _settings(args)
     tenants = {t.org_key: t for t in load_tenants(getattr(args, "config", None))} or {base.org_key: base}
     p = Principal(actor=f"mcp-stdio:{os.environ.get('USERNAME') or os.environ.get('USER') or 'local'}", role=args.role,
                   orgs={args.org} if args.org else {"*"}, via="stdio")
-    store = Store(base.sqlite_path)
+    store = open_store(base)
     run_stdio(Hub(lambda: store, lambda key: tenants.get(key, base), default_principal=p))
     return 0
 
