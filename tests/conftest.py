@@ -56,7 +56,7 @@ def banking_result(demo_dir, tmp_path_factory):
 def _clean_env(monkeypatch):
     for k in ("LODESTAR_API_KEYS", "LODESTAR_WEBHOOK_SECRET", "LODESTAR_H1_WEBHOOK_SECRET", "ANTHROPIC_API_KEY",
               "LODESTAR_DATABASE_URL", "LODESTAR_LLM_PROVIDER", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_RESOURCE",
-              "ANTHROPIC_FOUNDRY_BASE_URL", "AWS_BEARER_TOKEN_BEDROCK"):
+              "ANTHROPIC_FOUNDRY_BASE_URL", "AWS_BEARER_TOKEN_BEDROCK", "LODESTAR_LLM_MODEL"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("LODESTAR_FILE_SETTLE_SECONDS", "0")
     monkeypatch.setenv("LODESTAR_SESSION_SECRET", "test-session-secret-0123456789abcdef")      # tests write exports and read them at once

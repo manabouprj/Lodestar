@@ -426,6 +426,24 @@ def doctor(config: str | None = None, online: bool = False) -> Report:
                    "map your Entra / Okta group ids to ciso / analyst / exec")
         else:
             r.ok("sso", f"OIDC issuer {oidc['issuer']} with {len(oidc['role_map'])} role mapping(s)")
+    # model (Claude via Anthropic API, Microsoft Foundry or Amazon Bedrock)
+    from .llm import check as llm_check
+    ok, detail = llm_check(base.llm, live=online)
+    (r.ok if ok else r.fail)("llm", detail, "" if ok else "see the llm block in config/lodestar.yaml and docs/DEPLOY_*.md")
+    # production settings
+    if live:
+        if len(os.environ.get("LODESTAR_SESSION_SECRET", "")) < 32:
+            r.fail("security", "LODESTAR_SESSION_SECRET is not set (32+ characters): the API will not start in live mode",
+                   "python -c \"import secrets; print(secrets.token_urlsafe(48))\"")
+        if not base.database_url:
+            r.warn("storage", "SQLite: fine for one container on a local disk; use PostgreSQL for several replicas "
+                   "or network file shares", "set LODESTAR_DATABASE_URL=postgresql://...")
+        for ch in ("slack", "teams"):
+            c = ((raw.get("chatops") or {}).get(ch) or {})
+            if c and c.get("enabled", True) and any(c.get(k) for k in ("signing_secret", "outgoing_webhook_token")) \
+                    and str(c.get("default_role", "exec")) != "none":
+                r.warn("chatops", f"{ch}: users not in user_roles get the '{c.get('default_role', 'exec')}' role",
+                       f"set chatops.{ch}.default_role: none and list people in user_roles")
     # network
     if online:
         _online_checks(r, tenants, raw)
