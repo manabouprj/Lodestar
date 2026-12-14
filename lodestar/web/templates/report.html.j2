@@ -126,11 +126,11 @@ footer{margin-top:40px;border-top:1px solid var(--rule);padding-top:12px;font-si
 <h2>Today: {{ counts.today }} priority items</h2>
 <p class="small">Distilled from {{ "{:,}".format(counts.signals) }} signals ({{ "{:,}".format(counts.open) }} open) across all integrated controls. SLA breaches: {{ sla_breaches }} (was {{ sla_breaches_prev }}). New this week: {{ new_total }} · closed: {{ closed_total }}.</p>
 <div class="wrap"><table><thead><tr><th class="num">Score</th><th>Finding</th><th>Control</th><th>Owner</th><th>Due</th></tr></thead><tbody>
-{% for f in today %}<tr><td class="num">{{ f.score }}</td><td><span class="chip sev-{{ f.severity.value }}">{{ f.severity.value }}</span> {{ f.title }}<div class="small">{{ f.why[:2]|join(' · ') }}</div></td><td>{{ specs[f.domain].title }}</td><td>{{ f.owner_team }}</td><td class="num">{{ f.due_date.date() if f.due_date else '' }}</td></tr>{% endfor %}
+{% for f in today %}<tr><td class="num">{{ f.score }}</td><td><span class="chip sev-{{ f.severity.value }}">{{ f.severity.value }}</span> {{ safe_title(f) }}<div class="small">{{ f.why[:2]|join(' · ') }}</div></td><td>{{ specs[f.domain].title }}</td><td>{{ f.owner_team }}</td><td class="num">{{ f.due_date.date() if f.due_date else '' }}</td></tr>{% endfor %}
 </tbody></table></div>
 <h2>This week: {{ counts.week }} items (top 15)</h2>
 <div class="wrap"><table><thead><tr><th class="num">Score</th><th>Finding</th><th>Owner</th><th>Due</th></tr></thead><tbody>
-{% for f in week %}<tr><td class="num">{{ f.score }}</td><td>{{ f.title }}</td><td>{{ f.owner_team }}</td><td class="num">{{ f.due_date.date() if f.due_date else '' }}</td></tr>{% endfor %}
+{% for f in week %}<tr><td class="num">{{ f.score }}</td><td>{{ safe_title(f) }}</td><td>{{ f.owner_team }}</td><td class="num">{{ f.due_date.date() if f.due_date else '' }}</td></tr>{% endfor %}
 </tbody></table></div>
 {% endif %}
 

@@ -28,7 +28,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .base import Adapter, AdapterResult, http_client, request_with_retry
-from .file_drop import parse_dt
 from .siem import siem_result
 
 DONE, FAILED = "DONE GATHERING RESULTS", ("CANCELLED", "CANCELED", "FORCE PAUSED")
@@ -91,7 +90,7 @@ class SumoLogicAdapter(Adapter):
         self.require("base_url", "access_id", "access_key", "query")
         lookback = int(self.settings.get("lookback_days", 7))
         now = datetime.now(timezone.utc)
-        start = parse_dt(self.cursor) if self.cursor else now - timedelta(days=lookback)
+        start = self.since_cursor() if self.cursor else now - timedelta(days=lookback)
         kind = self.settings.get("results", "messages")
         if kind not in ("messages", "records"):
             raise ValueError("sumologic: results must be messages or records")
@@ -106,4 +105,8 @@ class SumoLogicAdapter(Adapter):
             ts = [float(r[col]) for r in rows if str(r.get(col, "")).replace(".", "", 1).isdigit()]
             if ts:
                 cursor = datetime.fromtimestamp(max(ts) / 1000 + 0.001, tz=timezone.utc).isoformat()
-        return siem_result(self, rows, hrow[0] if hrow else None, cursor, "Sumo Logic")
+        res = siem_result(self, rows, hrow[0] if hrow else None, cursor, "Sumo Logic")
+        if len(rows) >= limit:
+            res.complete = False
+            res.warnings.append(f"result hit max_rows={limit}: events beyond it are not read - narrow the query or raise max_rows")
+        return res

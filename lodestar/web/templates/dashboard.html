@@ -432,7 +432,7 @@ const LODESTAR_DATA = /*__LODESTAR_DATA__*/null;
     const pct = F.open ? (100*F.today/F.open).toFixed(1) : 0;
     $("#funnel-note").innerHTML = `Today's list is <b>${pct}%</b> of open signals. Correlation joined ${F.attack_paths} multi-control attack paths that no single tool reports on its own.`;
     $("#minis").innerHTML = [["SLA breaches",P.sla_breaches],["Open incidents",P.incidents],["Integrated controls",P.controls.length+" / "+(P.controls.length+P.not_integrated.length)],["CMDB match",fmt(P.data_quality.asset_match_rate_pct,"%")]]
-      .map(([t,n])=>`<div class="mini"><div class="label">${t}</div><div class="n">${n}</div></div>`).join("");
+      .map(([t,n])=>`<div class="mini"><div class="label">${t}</div><div class="n">${esc(n)}</div></div>`).join("");
     // filters
     const all = [...P.lists.today, ...P.lists.week, ...P.lists.month];
     const teams = [...new Set(all.map(f=>f.owner).filter(Boolean))].sort();
@@ -624,9 +624,9 @@ const LODESTAR_DATA = /*__LODESTAR_DATA__*/null;
       const tiles=[["Open reports",B.open,false],["Critical open",B.reports.filter(r=>r.severity==="critical").length,B.reports.some(r=>r.severity==="critical")],
         ["Past response SLA",late,late>0],["Bounties to decide",B.reports.filter(r=>r.triaged).length,false],
         ["Mean time to triage",fmt(k.mean_time_to_triage_hours," h"),k.mean_time_to_triage_hours>48],["Internet assets in scope",fmt(k.in_scope_internet_assets_pct,"%"),k.in_scope_internet_assets_pct<90],
-        ["Bounties paid · 90d",money(k.bounties_paid_90d),false],["Status",esc(B.status),B.status!=="healthy"]];
+        ["Bounties paid · 90d",money(k.bounties_paid_90d),false],["Status",B.status,B.status!=="healthy"]];
       return `<div class="ext-head"><span class="label">Bug bounty · researcher reports</span><span class="src">${esc(B.product)}</span></div>
-        <div class="etiles">${tiles.map(([t,n,b])=>`<div class="etile ${b?"bad":""}"><div class="n">${n}</div><div class="t">${t}</div></div>`).join("")}</div>
+        <div class="etiles">${tiles.map(([t,n,b])=>`<div class="etile ${b?"bad":""}"><div class="n">${esc(n)}</div><div class="t">${t}</div></div>`).join("")}</div>
         ${B.reports.slice(0,6).map(r=>`<div class="erow"><span class="score ${sevCls(r.score)}">${Math.round(r.score)}</span><div>
           <div class="tt">${esc(r.title)}</div>
           <div class="isub">${esc(r.asset||"")} · ${esc(r.state||"")}${r.cwe?" · "+esc(r.cwe.toUpperCase()):""} · ${esc(r.horizon==="today"?"Today":r.horizon==="week"?"This week":r.horizon||"")}</div>
@@ -656,7 +656,7 @@ const LODESTAR_DATA = /*__LODESTAR_DATA__*/null;
       ["Channels scored real-time",fmt(k.channel_coverage_pct,"%"),k.channel_coverage_pct<100],["ATO attempts · 7d",(k.ato_attempts_7d||0).toLocaleString(),false],
       ["Mule accounts found",k.mule_accounts_detected??"n/a",false],["False-positive rate",fmt(k.false_positive_pct,"%"),false]];
     $("#fraud-note").textContent = `${F.product} joined with brand, identity and WAF signals.`;
-    $("#fraud").innerHTML = `<div class="ftiles">${tiles.map(([t,n,b])=>`<div class="ftile ${b?"bad":""}"><div class="n">${n}</div><div class="t">${t}</div></div>`).join("")}</div>
+    $("#fraud").innerHTML = `<div class="ftiles">${tiles.map(([t,n,b])=>`<div class="ftile ${b?"bad":""}"><div class="n">${esc(n)}</div><div class="t">${t}</div></div>`).join("")}</div>
       <div class="label" style="padding:0 16px 6px">Cyber-enabled fraud paths</div>
       <ul class="fl">${F.paths.map(p=>`<li><b>${esc(p.title)}</b><div class="isub">${esc(p.entity)} · ${p.domains.join(" + ")} · score ${Math.round(p.score)}</div></li>`).join("")||'<li>None open.</li>'}</ul>
       <div class="label" style="padding:12px 16px 6px">Fraud-control gaps and alerts</div>

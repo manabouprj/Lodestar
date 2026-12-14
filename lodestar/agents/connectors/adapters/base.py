@@ -17,6 +17,7 @@ class AdapterResult:
     health: Optional[ControlHealth] = None
     warnings: list[str] = field(default_factory=list)
     cursor: Optional[str] = None        # new sync position (incremental adapters); stored only after success
+    complete: bool = True               # False when the pull was cut short (page cap, partial file): never resolve on it
 
 
 class Adapter:
@@ -40,6 +41,14 @@ class Adapter:
 
     def fetch(self, ctx) -> AdapterResult:  # pragma: no cover
         raise NotImplementedError
+
+    def since_cursor(self):
+        """Start of an incremental window: the stored cursor minus `overlap_minutes` (default 5), because
+        SIEMs index late-arriving events with an older event time. Re-read events de-duplicate by id."""
+        from datetime import timedelta
+
+        from .file_drop import parse_dt  # local import: file_drop imports this module
+        return parse_dt(self.cursor) - timedelta(minutes=float(self.settings.get("overlap_minutes", 5)))
 
     def require(self, *keys: str) -> None:
         missing = [k for k in keys if not self.settings.get(k)]

@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import ROOT, ConfigError, load_settings
+from .redact import redact
 
 
 def _settings(args, **over):
@@ -233,7 +234,7 @@ def cmd_schedule(args) -> int:
                 print(f"[{datetime.now().isoformat(timespec='seconds')}] {s.org_key}: run in progress elsewhere - skipped",
                       flush=True)
             except Exception as exc:  # keep the scheduler alive; failures are visible in logs, audit and /metrics
-                print(f"[{datetime.now().isoformat(timespec='seconds')}] {s.org_key}: run FAILED: {exc}", file=sys.stderr, flush=True)
+                print(f"[{datetime.now().isoformat(timespec='seconds')}] {s.org_key}: run FAILED: {redact(exc)}", file=sys.stderr, flush=True)
         if last_maint != datetime.now().date():
             try:
                 ops = base.raw.get("ops") or {}
@@ -245,7 +246,7 @@ def cmd_schedule(args) -> int:
                     _rotate_backups(dest.parent, int(ops.get("backup_keep", 14)))
                     print(f"  maintenance: backup {dest}", flush=True)
             except Exception as exc:
-                print(f"  maintenance FAILED: {exc}", file=sys.stderr, flush=True)
+                print(f"  maintenance FAILED: {redact(exc)}", file=sys.stderr, flush=True)
             last_maint = datetime.now().date()
         if args.once:
             return 0
@@ -296,7 +297,7 @@ def cmd_chat(args) -> int:
 
     def show(text):
         rep = eng.handle(text, args.role, rec)
-        print("\n" + rep.markdown().replace("**", "") + "\n")
+        print("\n" + rep.plain() + "\n")
     if args.text:
         show(" ".join(args.text))
         return 0
@@ -318,7 +319,7 @@ def cmd_notify(args) -> int:
     cfg = s.chatops or {}
     if args.channel == "stdout" or not notifier.channels(cfg):
         from .chatops import ChatEngine
-        print(ChatEngine(res, cfg.get("dashboard_url")).brief().markdown().replace("**", ""))
+        print(ChatEngine(res, cfg.get("dashboard_url")).brief().plain())
         if args.channel != "stdout":
             print("\n(no chat channel enabled in config - printed instead)")
         return 0

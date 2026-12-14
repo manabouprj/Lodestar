@@ -15,6 +15,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from ...models import ControlHealth
+from ...redact import redact
 from ..base import AgentContext, BaseAgent, PipelineState
 from .adapters import build_adapter
 from .domains import SPECS, DomainSpec, default_cadence
@@ -85,10 +86,7 @@ class ConnectorAgent(BaseAgent):
                                  health_issues=[f"{ad.product}: source failed ({err[:120]})"])
         n = len(parts)
         ok = [h for _, h in healths]
-        kpis: dict = {}
-        for h in ok:
-            for k, v in h.kpis.items():
-                kpis[k] = kpis.get(k, 0) + v if isinstance(v, (int, float)) and isinstance(kpis.get(k, 0), (int, float)) else v
+        kpis = _merge_kpis([h.kpis for h in ok])
         stale = [ad.product for ad, h in healths if h.data_freshness_hours > 48]
         kpis.update({"feeds_active": len(ok) - len(stale), "feeds_stale": len(stale) + len(failed)})
         issues = [f"{ad.product}: source failed ({err[:80]})" for ad, err in failed] + \
@@ -123,7 +121,7 @@ class ConnectorAgent(BaseAgent):
             try:
                 r = ad.fetch(ctx)
             except Exception as exc:      # one broken source must not hide the others, nor resolve its findings
-                err = f"{type(exc).__name__}: {exc}"
+                err = f"{type(exc).__name__}: {redact(exc)}"
                 sources[key] = {**base, "status": "failed", "error": err[:300],
                                 "consecutive_failures": int(st.get("failures") or 0) + 1}
                 state.data_quality.setdefault("agent_failures", []).append({"agent": self.name, "source": key, "error": err[:300]})
@@ -134,8 +132,8 @@ class ConnectorAgent(BaseAgent):
                     ctx.store.record_source_run(org, key, "failed", at=ctx.now)
                 continue
             no_data = r.health is None and not r.findings
-            sources[key] = {**base, "status": "no_data" if no_data else "ok", "items": len(r.findings),
-                            "warnings": r.warnings[:10]}
+            status = "no_data" if no_data else ("ok" if getattr(r, "complete", True) else "partial")
+            sources[key] = {**base, "status": status, "items": len(r.findings), "warnings": r.warnings[:10]}
             if r.health is not None:
                 sources[key]["health"] = {"coverage_pct": r.health.coverage_pct,
                                           "data_freshness_hours": r.health.data_freshness_hours}
@@ -149,7 +147,7 @@ class ConnectorAgent(BaseAgent):
                 if not no_data:
                     ctx.store.set_connector_state(org, key, ok=True, cursor=r.cursor, items=len(r.findings), at=ctx.now,
                                                   health=r.health.model_dump_json() if r.health is not None else None)
-                ctx.store.record_source_run(org, key, "no_data" if no_data else "ok", len(r.findings),
+                ctx.store.record_source_run(org, key, status, len(r.findings),
                                             len(r.warnings), at=ctx.now)
         dq = state.data_quality.setdefault("connectors", {})
         health = self._merge_health(parts)
@@ -198,3 +196,31 @@ def build_connector_agents(settings, max_phase: int) -> list[ConnectorAgent]:
             sources = [(cc.adapter, cc.product, cc.settings, cc.interval_minutes, cc.expect)]
         agents.append(ConnectorAgent(sp, sources))
     return sorted(agents, key=lambda a: (a.phase, a.spec.domain.value))
+
+
+_HIGH_IS_WORSE = {"hours", "days", "age", "mttr", "mttd", "backlog", "drop"}
+_HIGH_IS_WORSE_PHRASES = ("false_positive", "click_rate")
+_RATIO = {"pct", "percent", "coverage", "ratio", "rate", "score"}
+
+
+def _merge_kpis(kpi_sets: list[dict]) -> dict:
+    """Merge KPIs from several sources of one domain. Counts add up; percentages, rates, scores and
+    ages must not (two EDRs at 60% coverage are not 120%), so those take the weakest value."""
+    out: dict = {}
+    for kpis in kpi_sets:
+        for k, v in kpis.items():
+            prev = out.get(k)
+            numeric = isinstance(v, (int, float)) and not isinstance(v, bool)
+            if prev is None or not numeric or not isinstance(prev, (int, float)) or isinstance(prev, bool):
+                out[k] = v
+                continue
+            key = k.lower()
+            words = set(key.split("_"))
+            high_is_worse = bool(words & _HIGH_IS_WORSE) or any(p in key for p in _HIGH_IS_WORSE_PHRASES)
+            if high_is_worse:
+                out[k] = max(prev, v)
+            elif words & _RATIO:
+                out[k] = min(prev, v)
+            else:
+                out[k] = prev + v
+    return out

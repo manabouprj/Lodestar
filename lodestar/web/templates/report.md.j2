@@ -47,14 +47,14 @@ Open attack paths: **{{ exposure.range }}** (risk-weighted). {{ exposure.method 
 
 | Score | Finding | Owner | Due |
 |---:|---|---|---|
-{% for f in today %}| {{ f.score }} | {{ f.title }} | {{ f.owner_team }} | {{ f.due_date.date() if f.due_date else '' }} |
+{% for f in today %}| {{ f.score }} | {{ safe_title(f) }} | {{ f.owner_team }} | {{ f.due_date.date() if f.due_date else '' }} |
 {% endfor %}
 
 ## This week — {{ counts.week }} items (top 15)
 
 | Score | Finding | Owner | Due |
 |---:|---|---|---|
-{% for f in week %}| {{ f.score }} | {{ f.title }} | {{ f.owner_team }} | {{ f.due_date.date() if f.due_date else '' }} |
+{% for f in week %}| {{ f.score }} | {{ safe_title(f) }} | {{ f.owner_team }} | {{ f.due_date.date() if f.due_date else '' }} |
 {% endfor %}
 {% endif %}
 

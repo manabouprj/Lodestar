@@ -66,7 +66,7 @@ class SentinelQueryAdapter(Adapter):
     def fetch(self, ctx) -> AdapterResult:
         self.require("workspace_id", "tenant_id", "client_id", "client_secret", "query")
         lookback = int(self.settings.get("lookback_days", 7))
-        since = parse_dt(self.cursor) if self.cursor else datetime.now(timezone.utc) - timedelta(days=lookback)
+        since = self.since_cursor() if self.cursor else datetime.now(timezone.utc) - timedelta(days=lookback)
         kql = self.settings["query"].replace("{since}", since.strftime("%Y-%m-%dT%H:%M:%SZ")).replace("{lookback_days}", str(lookback))
         span = max(lookback, (datetime.now(timezone.utc) - since).days + 1)
         with http_client(120) as c:

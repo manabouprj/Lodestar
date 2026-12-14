@@ -366,7 +366,9 @@ class Store:
                      _iso(f.first_seen), resolved_at, f.model_dump_json(), _iso(f.last_seen),
                      int(missed.get(f.finding_id, 0)), "closed at source" if closed else None))
             # LODESTAR-generated findings (control health, ingestion monitor) raised after the LifecycleAgent ran
-            raised = {f.finding_id for f in result.findings if f.source.startswith("lodestar.")
+            # and findings re-derived later in the run (threat-intel fan-out) stay open when they are present
+            raised = {f.finding_id for f in result.findings
+                      if (f.source.startswith("lodestar.") or f.evidence.get("_fanned_from"))
                       and f.status.value not in ("resolved", "false_positive")}
             for fid, reason in (lifecycle.get("resolve") or {}).items():
                 if fid in raised:

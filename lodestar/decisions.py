@@ -11,6 +11,7 @@ from typing import Any
 
 from .itsm import submit_once
 from .models import PipelineResult
+from .redact import redact
 from .store import Store
 
 ROLE_RANK = {"exec": 1, "analyst": 2, "ciso": 3}
@@ -63,7 +64,13 @@ def record(store: Store, result: PipelineResult, decision_id: str, choice: str, 
     if status == "approved" and d.get("action_id"):
         action = next((a for a in result.actions if a["action_id"] == d["action_id"]), None)
         if action:
-            out["itsm"] = submit_once(store, result.org_name, action, itsm_cfg or {})
+            try:
+                out["itsm"] = submit_once(store, result.org_name, action, itsm_cfg or {})
+            except Exception as exc:     # the verdict stands and is audited even when the ticketing system is down
+                out["itsm"] = {"submitted": False, "error": redact(exc)}
+                store.audit(f"{channel}:{actor or role}", "itsm_submit_failed",
+                            {"org": result.org_name, "decision_id": d["decision_id"], "action_id": d["action_id"],
+                             "error": out["itsm"]["error"]})
     store.audit(f"{channel}:{actor or role}", "decision_recorded",
                 {"org": result.org_name, **{k: v for k, v in out.items() if k != "itsm"}, "note": note[:500]})
     d.update({"status": status, "choice": match, "decided_by": role})

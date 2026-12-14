@@ -48,12 +48,43 @@ class LifecycleAgent(BaseAgent):
         sources = state.data_quality.get("sources", {})
         configured = {d.value for d, c in ctx.settings.connectors.items() if c.enabled}
         phase_ok = {d for d in configured if SPECS[Domain(d)].phase <= ctx.settings.deployment_phase}
+        # Volume guard: a snapshot pull that suddenly returns far fewer items than are open (a vendor
+        # outage returning an empty page, a filter changed, an export cut short) must not resolve them all.
+        max_drop = float(cfg.get("max_drop_pct", 50))
+        min_open = int(cfg.get("volume_guard_min_open", 10))
+        stored = ctx.store.open_findings(org)
+        open_by_src: dict[str, int] = {}
+        for st in stored.values():
+            src = Finding.model_validate_json(st["data"]).evidence.get("_src")
+            if src:
+                open_by_src[src] = open_by_src.get(src, 0) + 1
+        now_by_src: dict[str, int] = {}
+        for f in state.findings:
+            s = f.evidence.get("_src")
+            if s:
+                now_by_src[s] = now_by_src.get(s, 0) + 1
+        dropped_srcs = set()
+        for src, n_open in open_by_src.items():
+            info = sources.get(src) or {}
+            if info.get("status") == "ok" and info.get("mode", "snapshot") == "snapshot" and n_open >= min_open \
+                    and max_drop < 100 and now_by_src.get(src, 0) < n_open * (1 - max_drop / 100):
+                dropped_srcs.add(src)
+                info["status"] = "volume_drop"
+                info.setdefault("warnings", []).append(
+                    f"returned {now_by_src.get(src, 0)} items while {n_open} are open (> {max_drop:.0f}% drop): "
+                    "nothing resolved from this pull; check the source, or raise lifecycle.max_drop_pct if expected")
         resolve, missed, carried = {}, {}, 0
-        for fid, st in ctx.store.open_findings(org).items():
+        for fid, st in stored.items():
             if fid in current:
                 continue
             f = Finding.model_validate_json(st["data"])
             src = f.evidence.get("_src")
+            parent = f.evidence.get("_fanned_from")
+            if parent and parent in current:
+                # per-asset copy of an advisory: the ThreatIntelAgent re-derives it from the parent this run;
+                # if it no longer matches, it is resolved (save_result skips the resolve when it is re-derived)
+                resolve[fid] = "advisory no longer matches this asset"
+                continue
             if f.source.startswith("lodestar.") and src is None:
                 resolve[fid] = "condition cleared"
                 continue
@@ -65,7 +96,7 @@ class LifecycleAgent(BaseAgent):
             if dom not in configured and src != "hunt":
                 resolve[fid] = "source no longer integrated"
                 continue
-            if status in (None, "failed", "skipped", "no_data") or dom not in phase_ok:
+            if status in (None, "failed", "skipped", "no_data", "partial", "volume_drop") or dom not in phase_ok:
                 self._carry(state, f, st["missed_runs"], missed)
                 carried += 1
                 continue
@@ -87,7 +118,9 @@ class LifecycleAgent(BaseAgent):
                 carried += 1
         state.lifecycle = {"resolve": resolve, "missed": missed}
         state.data_quality["lifecycle"] = {"carried_forward": carried, "resolved_by_lifecycle": len(resolve),
-                                          "rules": {"resolve_after_missed": n_missed, "detection_expiry_days": det_days}}
+                                          "volume_drop_sources": sorted(dropped_srcs),
+                                          "rules": {"resolve_after_missed": n_missed, "detection_expiry_days": det_days,
+                                                    "max_drop_pct": max_drop}}
         return state
 
     @staticmethod

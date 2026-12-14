@@ -115,6 +115,9 @@ class ThreatIntelAgent(BaseAgent):
         sectors = set(ctx.vertical.sectors)
         kept, dropped, sightings, fanned = [], 0, 0, 0
         for f in intel:
+            if f.evidence.get("_fanned_from"):
+                kept.append(f)        # per-asset copy carried forward by the LifecycleAgent (parent absent this run)
+                continue
             ev = f.evidence
             cves = {c.upper() for c in ev.get("cves", []) or ([f.cve] if f.cve else [])}
             m_cve = sorted(cves & set(estate_cves))
@@ -130,7 +133,7 @@ class ThreatIntelAgent(BaseAgent):
             tags = list(dict.fromkeys(ev.get("tags", []) + ["relevant"] + (["sector_targeted"] if s_hit else [])))
             ev["tags"] = tags
             ev.update({"matched_cves": m_cve, "matched_iocs": m_ioc, "matched_assets": m_assets[:50], "matched_sectors": s_hit})
-            f.entity_keys += [f"cve:{c}" for c in cves] + [f"ioc:{i}" for i in ioc_list[:200]]
+            f.entity_keys = list(dict.fromkeys(f.entity_keys + [f"cve:{c}" for c in cves] + [f"ioc:{i}" for i in ioc_list[:200]]))
             if m_ioc:
                 sightings += 1
                 tags.append("sighted")
@@ -147,13 +150,16 @@ class ThreatIntelAgent(BaseAgent):
                 for aid in m_assets[:25]:
                     c = f.model_copy(deep=True)
                     c.finding_id, c.asset_id = f"{f.finding_id}-{aid}", aid
+                    c.evidence["_fanned_from"] = f.finding_id
                     kept.append(c)
                     fanned += 1
             else:
                 if not f.asset_id and m_cve:
                     f.asset_id = estate_cves[m_cve[0]][0].asset_id
                 kept.append(f)
-        state.findings = others + kept
+        seen: set[str] = set()
+        fresh = [f for f in kept if not (f.finding_id in seen or seen.add(f.finding_id))]   # one copy per finding id
+        state.findings = others + fresh
         state.intel.update({"advisories_ingested": len(intel), "advisories_relevant": len(intel) - dropped,
                             "advisories_dropped_not_relevant": dropped, "ioc_sightings": sightings, "asset_matches": fanned})
         state.data_quality["intel"] = dict(state.intel)

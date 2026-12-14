@@ -58,6 +58,8 @@ def _clean_env(monkeypatch):
               "LODESTAR_DATABASE_URL", "LODESTAR_LLM_PROVIDER", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_RESOURCE",
               "ANTHROPIC_FOUNDRY_BASE_URL", "AWS_BEARER_TOKEN_BEDROCK"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("LODESTAR_FILE_SETTLE_SECONDS", "0")
+    monkeypatch.setenv("LODESTAR_SESSION_SECRET", "test-session-secret-0123456789abcdef")      # tests write exports and read them at once
 
 
 from test_api_and_config import client  # noqa: E402,F401  (shared API fixture)

@@ -31,7 +31,6 @@ from typing import Any
 import jwt
 
 from .base import Adapter, AdapterResult, http_client, request_with_retry
-from .file_drop import parse_dt
 from .siem import flatten, newest, siem_result
 
 SCOPE = "https://www.googleapis.com/auth/cloud-platform"
@@ -63,7 +62,7 @@ class GoogleSecOpsAdapter(Adapter):
         sa = json.loads(sa) if isinstance(sa, str) else sa
         lookback = min(int(self.settings.get("lookback_days", 7)), MAX_DAYS)
         now = datetime.now(timezone.utc)
-        start = parse_dt(self.cursor) if self.cursor else now - timedelta(days=lookback)
+        start = self.since_cursor() if self.cursor else now - timedelta(days=lookback)
         start = max(start, now - timedelta(days=MAX_DAYS))
         s = self.settings
         url = (f"{s['base_url'].rstrip('/')}/{s.get('api_version', 'v1alpha')}/projects/{s['project']}/locations/"
@@ -81,4 +80,6 @@ class GoogleSecOpsAdapter(Adapter):
             cursor = (t + timedelta(milliseconds=1)).isoformat() if t else self.cursor
         res = siem_result(self, rows, None, cursor, "Google SecOps")
         res.warnings = warn + res.warnings
+        if warn:
+            res.complete = False
         return res

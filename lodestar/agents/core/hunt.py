@@ -34,6 +34,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ...models import Domain, Finding, FindingType, Severity, Status
+from ...redact import redact
 from ..base import AgentContext, BaseAgent, PipelineState
 
 HASH_RE = re.compile(r"^(?:[a-f0-9]{32}|[a-f0-9]{40}|[a-f0-9]{64})$", re.I)
@@ -243,7 +244,7 @@ class ThreatHuntAgent(BaseAgent):
         try:
             rows = self._query(provider, s, iocs, hours, cfg.get("query"))
         except Exception as exc:          # a failed hunt must never resolve earlier sightings
-            err = f"{type(exc).__name__}: {exc}"[:300]
+            err = f"{type(exc).__name__}: {redact(exc)}"
             sources["hunt"] = {"status": "failed", "mode": "incremental", "domain": "soc", "error": err}
             state.data_quality.setdefault("agent_failures", []).append({"agent": self.name, "source": "hunt", "error": err})
             ctx.record(self.name, "source_failed", source="hunt", error=err)

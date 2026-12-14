@@ -19,12 +19,15 @@ settings:
   finding_type: detection                          # default type
   evidence_fields: [rule, category]                # extra columns copied into evidence
   health: {coverage_pct: 97.5}                     # optional static KPIs
+  settle_seconds: 60                               # ignore files modified more recently (still being written)
 """
 from __future__ import annotations
 
 import csv
 import hashlib
 import json
+import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -49,7 +52,10 @@ def parse_dt(v):
     if v in (None, ""):
         return None
     if isinstance(v, (int, float)):
-        return datetime.fromtimestamp(v / 1000 if v > 1e11 else v, tz=timezone.utc)
+        try:
+            return datetime.fromtimestamp(v / 1000 if v > 1e11 else v, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):     # out-of-range vendor values (e.g. 99999999999999)
+            return None
     s = str(v).strip().replace("Z", "+00:00")
     for cand in (s, s.replace(" ", "T", 1)):
         try:
@@ -58,8 +64,9 @@ def parse_dt(v):
         except ValueError:
             continue
     try:
-        return datetime.fromtimestamp(float(s), tz=timezone.utc)
-    except ValueError:
+        f = float(s)
+        return datetime.fromtimestamp(f / 1000 if f > 1e11 else f, tz=timezone.utc)
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -140,6 +147,10 @@ class FileDropAdapter(Adapter):
     def _files(self, folder: Path) -> list[Path]:
         pats = [self.settings["pattern"]] if self.settings.get("pattern") else ["*.csv", "*.json"]
         files = sorted({p for pat in pats for p in folder.glob(pat) if p.is_file()}, key=lambda p: p.stat().st_mtime)
+        # a file still being written (export job, SFTP upload) is read next run, not half-read now
+        settle = float(self.settings.get("settle_seconds", os.environ.get("LODESTAR_FILE_SETTLE_SECONDS", 60)))
+        cutoff = time.time() - settle
+        files = [p for p in files if p.stat().st_mtime <= cutoff] or ([] if settle > 0 else files)
         if self.settings.get("latest_only", True) and files:
             return [files[-1]]
         return files
@@ -161,8 +172,13 @@ class FileDropAdapter(Adapter):
             return AdapterResult(warnings=[f"drop folder not found: {folder}"])
         files = self._files(folder)
         if not files:
-            return AdapterResult(warnings=[f"no export files in {folder}"])
-        rows = [r for p in files for r in self._read(p)]
+            return AdapterResult(warnings=[f"no settled export files in {folder} (files newer than "
+                                           f"{self.settings.get('settle_seconds', os.environ.get('LODESTAR_FILE_SETTLE_SECONDS', 60))}s are read next run)"])
+        try:
+            rows = [r for p in files for r in self._read(p)]
+        except (ValueError, csv.Error, UnicodeDecodeError) as exc:
+            # a truncated or corrupt export must fail the pull, never resolve what it is missing
+            raise RuntimeError(f"could not parse export: {type(exc).__name__}: {str(exc)[:200]}") from exc
         findings, warnings = map_rows(rows, domain=self.domain, product=self.product, settings=self.settings)
         newest = max(datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc) for p in files)
         h = self.settings.get("health") or {}

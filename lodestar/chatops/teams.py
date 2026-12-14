@@ -31,8 +31,8 @@ def verify(token_b64: str, body: bytes, auth_header: str) -> bool:
     expected = base64.b64encode(hmac.new(key, body, hashlib.sha256).digest()).decode()
     return hmac.compare_digest(expected, auth_header[5:].strip())
 
-
 def card(reply: ChatReply) -> dict[str, Any]:
+    reply = reply.rendered("md")
     body: list[dict[str, Any]] = [{"type": "TextBlock", "text": reply.title, "weight": "Bolder", "size": "Medium", "wrap": True}]
     for line in reply.lines:
         if line:
@@ -73,4 +73,4 @@ def strip_mention(text: str) -> str:
 
 
 def role_for(aad_object_id: str, cfg: dict[str, Any]) -> str:
-    return (cfg.get("user_roles") or {}).get(aad_object_id, "exec")
+    return (cfg.get("user_roles") or {}).get(aad_object_id, cfg.get("default_role", "exec"))
