@@ -139,5 +139,5 @@ def test_database_url_from_parts_escapes_password(monkeypatch):
     monkeypatch.setenv("LODESTAR_DB_PASSWORD", "p@ss:w/rd#1")
     url = _database_url({"storage": {"database_url": ""}})
     assert url == "postgresql://lodestar:p%40ss%3Aw%2Frd%231@db.example.internal:5432/lodestar?sslmode=require"
-    import psycopg.conninfo as ci
-    assert ci.conninfo_to_dict(url)["password"] == "p@ss:w/rd#1"
+    from urllib.parse import unquote, urlsplit
+    assert unquote(urlsplit(url).password) == "p@ss:w/rd#1"

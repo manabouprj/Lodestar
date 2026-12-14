@@ -1,4 +1,5 @@
 """Claude through the Anthropic API, Microsoft Foundry and Amazon Bedrock: request shape, routing and fallbacks."""
+import importlib.util
 import json
 
 import httpx2
@@ -6,6 +7,11 @@ import pytest
 
 from lodestar import llm
 from lodestar.agents.core.narrative import summarise
+
+# The provider SDKs are optional extras (requirements-cloud.txt). The base CI job runs without them;
+# the cloud job installs them and runs these tests.
+needs_sdk = pytest.mark.skipif(importlib.util.find_spec("anthropic") is None,
+                               reason="needs the cloud extras: pip install -r requirements-cloud.txt")
 
 FACTS = {"posture_score": 72, "posture_prev": 70, "today": 4, "week": 9, "total_open": 120, "controls": 8,
          "attack_paths": 1, "top_attack_path": "Exposed VPN with stale MFA", "kris": []}
@@ -37,6 +43,7 @@ def test_no_provider_means_templates():
     assert engine == "template" and "72/100" in text
 
 
+@needs_sdk
 def test_anthropic_api_uses_current_model_low_effort_and_fallbacks(capture, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     seen = capture([_reply("Posture is 72/100, up from 70, with 4 items due today.")])
@@ -49,6 +56,7 @@ def test_anthropic_api_uses_current_model_low_effort_and_fallbacks(capture, monk
     assert req["body"]["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in req["headers"]["anthropic-beta"]
 
 
+@needs_sdk
 def test_foundry_routes_to_the_resource_with_the_deployment_name(capture, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_FOUNDRY_API_KEY", "az-test")
     seen = capture([_reply("Posture is 72/100.")])
@@ -58,6 +66,7 @@ def test_foundry_routes_to_the_resource_with_the_deployment_name(capture, monkey
     assert seen[0]["body"]["model"] == "lodestar-opus" and "fallbacks" not in seen[0]["body"]
 
 
+@needs_sdk
 def test_bedrock_routes_to_the_regional_endpoint(capture, monkeypatch):
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "bedrock-test-key")
     seen = capture([_reply("Posture is 72/100.")])
@@ -67,6 +76,7 @@ def test_bedrock_routes_to_the_regional_endpoint(capture, monkeypatch):
     assert seen[0]["body"]["model"] == "anthropic.claude-opus-5-5"
 
 
+@needs_sdk
 def test_refusal_tries_fallback_model_then_template(capture, monkeypatch):
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "bedrock-test-key")
     seen = capture([_reply("", stop="refusal"), _reply("", stop="refusal")])
@@ -76,6 +86,7 @@ def test_refusal_tries_fallback_model_then_template(capture, monkeypatch):
     assert [r["body"]["model"] for r in seen] == ["anthropic.claude-opus-5-5", "anthropic.claude-opus-4-8"]
 
 
+@needs_sdk
 def test_ungrounded_numbers_are_discarded(capture, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     capture([_reply("Posture is 95/100 and 37 breaches happened.")])
@@ -83,6 +94,7 @@ def test_ungrounded_numbers_are_discarded(capture, monkeypatch):
     assert engine == "template"
 
 
+@needs_sdk
 def test_misconfiguration_falls_back_and_is_reported(monkeypatch):
     _, engine = summarise(FACTS, "weekly", {"provider": "foundry"})
     assert engine == "template"
