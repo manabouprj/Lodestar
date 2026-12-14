@@ -61,11 +61,17 @@ param anthropicApiKey string = ''
 @maxValue(5)
 param apiMaxReplicas int = 2
 
+@description('Your custom domain URL, e.g. https://lodestar.example.com (empty = the Container Apps URL).')
+param customPublicUrl string = ''
+
 param postgresSku string = 'Standard_B1ms'
 param postgresTier string = 'Burstable'
 
-@description('Extra environment variables for both apps (connector settings), as [{name, value}].')
-param extraEnv array = []
+@description('Extra environment variables for both apps (connector and SSO settings), as {NAME: value}.')
+param extraEnv object = {}
+
+@description('Connector / SSO secrets as {ENV_VAR: key-vault-secret-name}. Add the secrets to Key Vault first.')
+param extraSecrets object = {}
 
 var suffix = uniqueString(resourceGroup().id, name)
 var kvName = take('${name}kv${suffix}', 24)
@@ -206,8 +212,17 @@ var appSecrets = [
   { name: 'db-password', keyVaultUrl: '${kvUri}secrets/db-password', identity: identity.id }
   { name: 'anthropic-api-key', keyVaultUrl: '${kvUri}secrets/anthropic-api-key', identity: identity.id }
 ]
+var extraAppSecrets = [for x in items(extraSecrets): {
+  name: toLower(replace(x.value, '_', '-'))
+  keyVaultUrl: '${kvUri}secrets/${x.value}'
+  identity: identity.id
+}]
+var allSecrets = concat(appSecrets, extraAppSecrets)
+// for-expressions must be variable values, so these are built here and joined below
+var extraEnvVars = [for e in items(extraEnv): { name: e.key, value: string(e.value) }]
+var extraSecretVars = [for x in items(extraSecrets): { name: x.key, secretRef: toLower(replace(x.value, '_', '-')) }]
 
-var publicUrl = 'https://${apiAppName}.${env.properties.defaultDomain}'
+var publicUrl = empty(customPublicUrl) ? 'https://${apiAppName}.${env.properties.defaultDomain}' : customPublicUrl
 var commonEnv = concat([
   { name: 'LODESTAR_CONFIG', value: '/app/config/lodestar.production.yaml' }
   { name: 'LODESTAR_LOG_FORMAT', value: 'json' }
@@ -228,7 +243,7 @@ var commonEnv = concat([
   { name: 'LODESTAR_LLM_MODEL', value: foundryDeployment }
 ] : [], llmProvider == 'anthropic' ? [
   { name: 'ANTHROPIC_API_KEY', secretRef: 'anthropic-api-key' }
-] : [], extraEnv)
+] : [], extraEnvVars, extraSecretVars)
 
 var registries = empty(acrName) ? [] : [
   { server: '${acrName}.azurecr.io', identity: identity.id }
@@ -250,7 +265,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
         allowInsecure: false
       }
       registries: registries
-      secrets: appSecrets
+      secrets: allSecrets
     }
     template: {
       containers: [
@@ -283,7 +298,7 @@ resource scheduler 'Microsoft.App/containerApps@2024-03-01' = {
     configuration: {
       activeRevisionsMode: 'Single'
       registries: registries
-      secrets: appSecrets
+      secrets: allSecrets
     }
     template: {
       containers: [

@@ -3,6 +3,56 @@
 All notable changes to LODESTAR. Versions follow [semantic versioning](https://semver.org/); each release is a
 tag on `main`.
 
+## 2.4.0 - 2026-12-14
+
+### Added
+
+* **Cloud deployment on Azure and AWS.** `deploy/azure` (Bicep: Container Apps for the API and the
+  scheduler, PostgreSQL Flexible Server, Key Vault, a user-assigned managed identity) and `deploy/aws`
+  (CloudFormation: ECS Fargate behind an HTTPS ALB, RDS PostgreSQL with an RDS-managed password,
+  Secrets Manager), each with a `deploy.sh` that builds the image and generates the secrets.
+  Guides: `docs/DEPLOY_AZURE.md`, `docs/DEPLOY_AWS.md`. `config/lodestar.production.yaml` holds the
+  cloud defaults.
+* **PostgreSQL storage** (`LODESTAR_DATABASE_URL`, or `LODESTAR_DB_HOST` / `_USER` / `_PASSWORD` / ...)
+  for several API replicas. SQLite stays the default for one node.
+* **Claude on Azure AI Foundry and Amazon Bedrock** for the optional narrative (`llm.provider:
+  foundry | bedrock`, besides `anthropic`). Foundry signs in with the managed identity, Bedrock with the
+  task role; no keys needed. Default model Claude Opus 5.5 at low effort. Refusals and outages fall back
+  to the templates, and numbers not present in the data are still discarded.
+* `serve --forwarded-allow-ips` (env `LODESTAR_TRUSTED_PROXIES`) and a keep-alive longer than cloud
+  load balancers' idle timeout. The image installs the cloud extras (`--build-arg EXTRAS=none` for a
+  smaller single-host image) and runs as a fixed non-root uid.
+* `doctor` checks the model provider, the live-mode session secret, SQLite in cloud deployments and
+  chat users without a mapped role. CI runs the suite on PostgreSQL and lints both templates.
+
+### Fixed
+
+* **Attack-path decisions could point at remediation actions that did not exist.**
+* **Threat-intel fan-out duplicated findings on every run** and its copies were closed and reopened
+  between runs; copies now carry their source and close only when the advisory no longer matches.
+* **A connector that returned far fewer findings than usual closed the rest as fixed.** A volume guard
+  (`lifecycle.max_drop_pct`, default 50) now holds the findings and raises a coverage gap.
+* **Truncated pulls were treated as complete** (paging limits in the REST, Elastic, Sumo Logic and Google
+  SecOps adapters), which closed findings that were still open and moved the cursor past unread data.
+* **Incremental pulls missed late-arriving events**: cursors now overlap by 5 minutes
+  (`overlap_minutes`) and Elastic sorts ascending.
+* **File drops read files still being written** (`settle_seconds`, default 60) and silently skipped
+  files that did not parse.
+* **Advisory e-mail could be spoofed**: sender checks now need aligned DKIM, DMARC or SPF results.
+* **KPIs from several sources were added up** even for rates and coverage percentages.
+* **Untrusted text in Slack / Teams replies, the dashboard and reports could inject mentions, links or
+  markup**; it is now escaped per channel, and the dashboard's embedded data escapes `<`, `>` and `&`.
+* Secrets in error messages (URL query strings, tokens, webhook paths) are redacted before they reach
+  logs, chat, the audit log or the API.
+* The API capped request bodies only after reading them, ran blocking work on the event loop, processed
+  Slack retries twice, and treated unmapped chat users as `exec`. Live mode now refuses to start without
+  `LODESTAR_SESSION_SECRET`. ITSM submission errors no longer lose the recorded decision.
+
+### Changed
+
+* The default model `claude-sonnet-4-5` is replaced by `claude-opus-5-5` unless `llm.pin_model: true`.
+  `llm.max_tokens` is now 16000 (it includes the model's thinking).
+
 ## 2.3.0 - 2026-10-04
 
 ### Added

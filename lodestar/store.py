@@ -27,6 +27,7 @@ Tables
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import re
@@ -205,6 +206,18 @@ _POOLS: dict[str, Any] = {}
 _POOLS_LOCK = threading.Lock()
 
 
+def close_pools() -> None:
+    """Close every PostgreSQL pool (at process exit), so CLI runs end at once instead of waiting on pool threads."""
+    with _POOLS_LOCK:
+        pools = list(_POOLS.values())
+        _POOLS.clear()
+    for pool in pools:
+        try:
+            pool.close(timeout=2)
+        except Exception:      # pragma: no cover - best effort at shutdown
+            pass
+
+
 def _pg_pool(url: str):
     """One connection pool per database URL and process (API replicas, scheduler and CLI each have their own)."""
     with _POOLS_LOCK:
@@ -217,6 +230,8 @@ def _pg_pool(url: str):
                                          max_size=int(os.environ.get("LODESTAR_DB_POOL_MAX", "10")),
                                          kwargs={"autocommit": False, "application_name": "lodestar"},
                                          timeout=30, open=True, name="lodestar")
+            if len(_POOLS) == 1:
+                atexit.register(close_pools)
         return _POOLS[url]
 
 

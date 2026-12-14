@@ -165,6 +165,18 @@ Resources:
               - Effect: Allow
                 Action: bedrock-mantle:CreateInference
                 Resource: "*"
+        - PolicyName: ecs-exec
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # `aws ecs execute-command` for lodestar doctor / run; remove to turn it off
+              - Effect: Allow
+                Action:
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: "*"
 
   # ------------------------------------------------------------------ load balancer
   LoadBalancer:
@@ -319,6 +331,7 @@ Resources:
       Cluster: !Ref Cluster
       ServiceName: !Sub ${Name}-api
       LaunchType: FARGATE
+      EnableExecuteCommand: true
       DesiredCount: !Ref ApiDesiredCount
       TaskDefinition: !Ref ApiTask
       HealthCheckGracePeriodSeconds: 90
@@ -340,6 +353,7 @@ Resources:
       Cluster: !Ref Cluster
       ServiceName: !Sub ${Name}-scheduler
       LaunchType: FARGATE
+      EnableExecuteCommand: true
       DesiredCount: 1
       TaskDefinition: !Ref SchedulerTask
       # exactly one scheduler: stop the old task before the new one starts

@@ -49,7 +49,7 @@ entities and channels changes.
 |---|---|---|---|
 | **Small team** (1-5 people, often with an MSP/MDR) | A handful of tools, no SOC, the IT manager doubles as security lead | Phase 1 with 3-5 connectors through vendor APIs or CSV exports; the Today list and Slack/Teams brief *are* the operating rhythm; quarterly report for the owner/board | One container (2 vCPU, 4 GB), SQLite |
 | **Mid-size organisation** (in-house security team, outsourced or small SOC) | 10-15 tools, too many alerts, monthly management reporting done by hand | Phases 1-3; team queues per owner; Decision desk for change and containment approvals; monthly and quarterly reports generated automatically | One container + scheduler |
-| **Enterprise** (CISO organisation, 24x7 SOC, GRC, fraud) | 18+ tools, several business units, regulators, board scrutiny | All phases; per-team Slack/Teams channels; ITSM hand-off; fraud fusion; framework readiness for audit | Container platform, PostgreSQL store (roadmap), SSO proxy |
+| **Enterprise** (CISO organisation, 24x7 SOC, GRC, fraud) | 18+ tools, several business units, regulators, board scrutiny | All phases; per-team Slack/Teams channels; ITSM hand-off; fraud fusion; framework readiness for audit | Azure Container Apps or AWS ECS with PostgreSQL ([DEPLOY_AZURE](docs/DEPLOY_AZURE.md), [DEPLOY_AWS](docs/DEPLOY_AWS.md)), SSO |
 | **Group / multi-entity / MSSP** | Several subsidiaries or clients in different industries | One config per entity with its own industry profile; comparable posture and KRIs across entities | Same image, one config per entity |
 | **Government & critical infrastructure** | Mission-critical operations, OT, CERT/ISAC advisories, strict accountability | Dark operations-centre dashboard with TLP marking; CERT/ISAC/ICS advisories matched to OT assets; mandatory-notification decisions with deadlines; OT and safety-critical decisions reserved to named roles; on-premises, no cloud dependency; LLM off by default | On-premises / air-gapped capable |
 
@@ -352,6 +352,8 @@ only sees aggregates. See [docs/SECURITY.md](docs/SECURITY.md).
 |---|---|
 | [QUICKSTART.md](docs/QUICKSTART.md) | **Start here:** your own data in one to two days (pre-work, `init`, `doctor`, first run) |
 | [AGENT_SETUP.md](docs/AGENT_SETUP.md) | Per-product setup: permissions, credentials, field maps, testing |
+| [DEPLOY_AZURE.md](docs/DEPLOY_AZURE.md) | **Azure**: Container Apps, PostgreSQL, Key Vault, Claude on Azure AI Foundry with a managed identity |
+| [DEPLOY_AWS.md](docs/DEPLOY_AWS.md) | **AWS**: ECS Fargate behind an HTTPS ALB, RDS PostgreSQL, Secrets Manager, Claude on Amazon Bedrock |
 | [PRODUCTION.md](docs/PRODUCTION.md) | SSO, several organisations, monitoring, backups, upgrades, finding lifecycle, hardening |
 | [HUMAN_IN_THE_LOOP.md](docs/HUMAN_IN_THE_LOOP.md) | Decision desk, decision types, guard-rails |
 | [CHATOPS.md](docs/CHATOPS.md) | Slack and Teams setup, roles in chat |
@@ -370,8 +372,11 @@ only sees aggregates. See [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Status and roadmap
 
-Version 2.3.0 is production-ready for a single node serving one or many organisations. It includes:
+Version 2.4.0 is production-ready on a single node or in the cloud (Azure Container Apps or AWS ECS
+Fargate with PostgreSQL), serving one or many organisations. It includes:
 
+* PostgreSQL storage for several API replicas, with deployment templates for Azure and AWS;
+* the optional Claude narrative on the Claude API, Azure AI Foundry or Amazon Bedrock;
 * per-source ingestion cadence, an ingestion sanity test, and continuous ingestion validation with alerts;
 * a read-only MCP server for AI assistants, and an adapter for vendor MCP servers;
 * finding lifecycle with history;
@@ -390,7 +395,6 @@ Planned next:
 
 * native adapters for CrowdStrike, Qualys, Zscaler, CyberArk, Wiz, Cloudflare, Feedzai and Bugcrowd;
 * threat-intel hunting in Sumo Logic and Google SecOps, and Google SecOps out of preview after tenant validation;
-* a PostgreSQL store for active-active high availability;
 * a full Teams bot with card actions.
 
 Open items are tracked in [docs/PEER_REVIEW.md](docs/PEER_REVIEW.md). Changes per release are in [CHANGELOG.md](CHANGELOG.md).

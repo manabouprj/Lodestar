@@ -27,8 +27,10 @@ Day-one setup is in [QUICKSTART.md](QUICKSTART.md).
   on-demand run from the API or CLI never overlaps a scheduled one. The second caller gets
   `409` or "skipped".
 * Sizing: 2 vCPU and 4 GB RAM handle several organisations with 10,000+ open findings each.
-  SQLite is the right store up to that scale on one node. Beyond it, or for active-active HA, a
-  PostgreSQL implementation of the `Store` interface is on the roadmap.
+  SQLite is the right store up to that scale on one node. Beyond it, for several API replicas, or
+  on a network file share (Azure Files, EFS: SQLite locking is not safe there), set
+  `LODESTAR_DATABASE_URL` to PostgreSQL. Cloud templates: [DEPLOY_AZURE.md](DEPLOY_AZURE.md) and
+  [DEPLOY_AWS.md](DEPLOY_AWS.md).
 
 ## Access
 

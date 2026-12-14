@@ -2,6 +2,7 @@
 # Deploy LODESTAR to Azure Container Apps. Needs: az CLI (logged in), a resource group, an image in ACR.
 #   RG=rg-lodestar LOCATION=uaenorth ACR=myacr FOUNDRY=my-foundry ./deploy/azure/deploy.sh
 # Re-running keeps existing secrets in Key Vault unless ROTATE=1.
+# Connector and SSO settings: copy settings.example.json to settings.json (SETTINGS=path to override).
 set -euo pipefail
 : "${RG:?set RG (resource group)}"
 : "${ACR:?set ACR (Azure Container Registry name)}"
@@ -34,8 +35,14 @@ p = {k: {"value": v} for k, v in {
   "foundryResourceGroup": "${FOUNDRY_RG:-$RG}", "foundryDeployment": "${FOUNDRY_DEPLOYMENT:-claude-opus-5-5}",
   "dbAdminPassword": "$(val db-password "$(gen 30)")", "apiKeys": "$API_KEYS",
   "webhookSecret": "$(val webhook-secret "$(gen 40)")", "sessionSecret": "$(val session-secret "$(gen 48)")",
-  "metricsToken": "$(val metrics-token "$(gen 32)")", "anthropicApiKey": "${ANTHROPIC_API_KEY:-}",
+  "metricsToken": "$(val metrics-token "$(gen 32)")", "anthropicApiKey": "${ANTHROPIC_API_KEY:-}", "customPublicUrl": "${PUBLIC_URL:-}",
 }.items()}
+import os
+settings = os.environ.get("SETTINGS") or "$HERE/settings.json"
+if os.path.exists(settings):
+    extra = json.load(open(settings))
+    p["extraEnv"] = {"value": extra.get("env", {})}
+    p["extraSecrets"] = {"value": extra.get("secrets", {})}
 json.dump({"\$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
            "contentVersion": "1.0.0.0", "parameters": p}, open(sys.argv[1], "w"))
 PY
