@@ -213,12 +213,26 @@ def load_tenants(path: str | Path | None = None, overrides: dict[str, Any] | Non
 def _database_url(raw: dict[str, Any]) -> str | None:
     """storage.database_url (an ${ENV} reference) or env LODESTAR_DATABASE_URL; must be a PostgreSQL URL."""
     url = str((raw.get("storage") or {}).get("database_url") or os.environ.get("LODESTAR_DATABASE_URL") or "").strip()
+    if not url and os.environ.get("LODESTAR_DB_HOST"):
+        url = _database_url_from_parts()
     if not url:
         return None
     if url.split("://", 1)[0] not in ("postgres", "postgresql"):
         raise ConfigError("storage.database_url / LODESTAR_DATABASE_URL must be a postgresql:// URL "
                           "(leave it empty to use the SQLite file at storage.sqlite_path)")
     return url
+
+
+def _database_url_from_parts() -> str:
+    """Build the URL from LODESTAR_DB_HOST / _PORT / _NAME / _USER / _PASSWORD / _SSLMODE. Cloud secret stores
+    (AWS RDS managed master secret, Key Vault) hand out the password on its own, often with characters that
+    must be escaped inside a URL."""
+    from urllib.parse import quote
+    env = os.environ.get
+    user, pw = env("LODESTAR_DB_USER", "lodestar"), env("LODESTAR_DB_PASSWORD", "")
+    auth = quote(user, safe="") + (":" + quote(pw, safe="") if pw else "")
+    return (f"postgresql://{auth}@{env('LODESTAR_DB_HOST')}:{env('LODESTAR_DB_PORT', '5432')}/"
+            f"{quote(env('LODESTAR_DB_NAME', 'lodestar'), safe='')}?sslmode={env('LODESTAR_DB_SSLMODE', 'require')}")
 
 
 def settings_from_raw(raw: dict[str, Any]) -> Settings:

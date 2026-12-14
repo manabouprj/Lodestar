@@ -129,3 +129,15 @@ def test_decision_links_the_action_of_its_own_attack_path(banking_result):
 def test_fanned_out_intel_is_not_duplicated(banking_result):
     ids = [f.finding_id for f in banking_result.findings]
     assert len(ids) == len(set(ids))
+
+
+def test_database_url_from_parts_escapes_password(monkeypatch):
+    from lodestar.config import _database_url
+    monkeypatch.delenv("LODESTAR_DATABASE_URL", raising=False)
+    monkeypatch.setenv("LODESTAR_DB_HOST", "db.example.internal")
+    monkeypatch.setenv("LODESTAR_DB_USER", "lodestar")
+    monkeypatch.setenv("LODESTAR_DB_PASSWORD", "p@ss:w/rd#1")
+    url = _database_url({"storage": {"database_url": ""}})
+    assert url == "postgresql://lodestar:p%40ss%3Aw%2Frd%231@db.example.internal:5432/lodestar?sslmode=require"
+    import psycopg.conninfo as ci
+    assert ci.conninfo_to_dict(url)["password"] == "p@ss:w/rd#1"

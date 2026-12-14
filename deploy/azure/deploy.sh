@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Deploy LODESTAR to Azure Container Apps. Needs: az CLI (logged in), a resource group, an image in ACR.
+#   RG=rg-lodestar LOCATION=uaenorth ACR=myacr FOUNDRY=my-foundry ./deploy/azure/deploy.sh
+# Re-running keeps existing secrets in Key Vault unless ROTATE=1.
+set -euo pipefail
+: "${RG:?set RG (resource group)}"
+: "${ACR:?set ACR (Azure Container Registry name)}"
+LOCATION="${LOCATION:-$(az group show -n "$RG" --query location -o tsv 2>/dev/null || echo uaenorth)}"
+NAME="${NAME:-lodestar}"
+TAG="${TAG:-2.4.0}"
+PROVIDER="${LLM_PROVIDER:-$([ -n "${FOUNDRY:-}" ] && echo foundry || echo none)}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+
+gen() { python3 -c "import secrets;print(secrets.token_urlsafe($1))"; }
+kv_get() {   # reuse a secret from an earlier deployment so re-runs don't log everyone out
+  local kv; kv=$(az keyvault list -g "$RG" --query "[?starts_with(name,'${NAME}kv')].name | [0]" -o tsv 2>/dev/null || true)
+  [ -n "$kv" ] && [ "${ROTATE:-0}" != 1 ] && az keyvault secret show --vault-name "$kv" -n "$1" --query value -o tsv 2>/dev/null || true
+}
+val() { local v; v=$(kv_get "$1"); [ -n "$v" ] && echo "$v" || echo "$2"; }
+
+az group create -n "$RG" -l "$LOCATION" -o none
+echo "Building the image in $ACR (az acr build) ..."
+az acr build -r "$ACR" -t "lodestar:$TAG" "$ROOT" -o none
+
+API_KEYS=$(val api-keys "ciso:$(gen 32),analyst:$(gen 32),exec:$(gen 32)")
+PARAMS=$(mktemp); trap 'rm -f "$PARAMS"' EXIT
+python3 - "$PARAMS" <<PY
+import json, sys
+p = {k: {"value": v} for k, v in {
+  "name": "$NAME", "location": "$LOCATION",
+  "containerImage": "$ACR.azurecr.io/lodestar:$TAG", "acrName": "$ACR",
+  "llmProvider": "$PROVIDER", "foundryResourceName": "${FOUNDRY:-}",
+  "foundryResourceGroup": "${FOUNDRY_RG:-$RG}", "foundryDeployment": "${FOUNDRY_DEPLOYMENT:-claude-opus-5-5}",
+  "dbAdminPassword": "$(val db-password "$(gen 30)")", "apiKeys": "$API_KEYS",
+  "webhookSecret": "$(val webhook-secret "$(gen 40)")", "sessionSecret": "$(val session-secret "$(gen 48)")",
+  "metricsToken": "$(val metrics-token "$(gen 32)")", "anthropicApiKey": "${ANTHROPIC_API_KEY:-}",
+}.items()}
+json.dump({"\$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+           "contentVersion": "1.0.0.0", "parameters": p}, open(sys.argv[1], "w"))
+PY
+az deployment group create -g "$RG" -n lodestar -f "$HERE/main.bicep" -p "@$PARAMS" \
+  --query "properties.outputs" -o json
+echo
+echo "API keys are in Key Vault secret 'api-keys' (az keyvault secret show --vault-name <keyVaultName> -n api-keys)."
+echo "Next: docs/DEPLOY_AZURE.md, section 'After the first deployment'."

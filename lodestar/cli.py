@@ -160,7 +160,13 @@ def cmd_serve(args) -> int:
     import uvicorn
     if args.config:
         os.environ["LODESTAR_CONFIG"] = args.config
-    uvicorn.run("lodestar.api.app:app", host=args.host, port=args.port, log_level="info")
+    # Behind a cloud load balancer (Azure Container Apps ingress, AWS ALB) the client address and scheme come
+    # from X-Forwarded-*; trust them only from the proxy. keep-alive outlives the balancer's 60 s idle timeout
+    # so it never reuses a connection the app already closed (intermittent 502s).
+    trusted = args.forwarded_allow_ips or os.environ.get("LODESTAR_TRUSTED_PROXIES") or "127.0.0.1"
+    uvicorn.run("lodestar.api.app:app", host=args.host, port=args.port, log_level="info",
+                proxy_headers=True, forwarded_allow_ips=trusted,
+                timeout_keep_alive=int(os.environ.get("LODESTAR_KEEPALIVE_SECONDS", "75")))
     return 0
 
 
@@ -613,6 +619,9 @@ def main(argv=None) -> int:
     e.set_defaults(fn=cmd_export, phase=None, dataset=None)
     dm = sub.add_parser("demo"); dm.add_argument("--out"); dm.add_argument("--as-of"); dm.set_defaults(fn=cmd_demo)
     sv = sub.add_parser("serve"); sv.add_argument("--host", default="127.0.0.1"); sv.add_argument("--port", type=int, default=8080)
+    sv.add_argument("--forwarded-allow-ips", default=None,
+                    help="addresses of the reverse proxy / load balancer whose X-Forwarded-* headers are trusted "
+                         "(env LODESTAR_TRUSTED_PROXIES; '*' only when the container is reachable through it alone)")
     sv.set_defaults(fn=cmd_serve)
     ch = sub.add_parser("chat"); ch.add_argument("text", nargs="*"); ch.add_argument("--org")
     ch.add_argument("--role", default="ciso", choices=["exec", "analyst", "ciso"]); ch.set_defaults(fn=cmd_chat, phase=None, dataset=None)
