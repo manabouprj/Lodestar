@@ -181,7 +181,22 @@ def compute_kris(findings: list[Finding], controls: list[ControlHealth], correla
             k[metric], prov[metric] = v, manual_sources.get(metric, "manual")
     if provenance is not None:
         provenance.update({m: p for m, p in prov.items() if k.get(m) is not None})
-    return {key: round(float(v), 2) for key, v in k.items() if v is not None}
+    out = {}
+    for key, v in k.items():
+        n = _num(v)
+        if n is not None:
+            out[key] = round(n, 2)
+    return out
+
+
+def _num(v) -> float | None:
+    """Vendor KPIs arrive as 91, 91.0, "91", "91%" or "n/a": a malformed value drops that KRI, never the run."""
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        return float(str(v).strip().rstrip("%").replace(",", "")) if isinstance(v, str) else float(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def kri_coverage(kris: dict[str, float], vertical: VerticalProfile) -> tuple[float, list[str]]:

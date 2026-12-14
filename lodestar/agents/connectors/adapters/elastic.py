@@ -30,7 +30,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .base import Adapter, AdapterResult, http_client, request_with_retry
-from .file_drop import parse_dt
 from .siem import flatten, newest, siem_result
 
 
@@ -88,7 +87,7 @@ class ElasticAdapter(Adapter):
     def fetch(self, ctx) -> AdapterResult:
         self.require("base_url")
         lookback = int(self.settings.get("lookback_days", 7))
-        since = parse_dt(self.cursor) if self.cursor else datetime.now(timezone.utc) - timedelta(days=lookback)
+        since = self.since_cursor() if self.cursor else datetime.now(timezone.utc) - timedelta(days=lookback)
         subs = {"since": since.strftime("%Y-%m-%dT%H:%M:%S.%fZ")[:-4] + "Z", "lookback_days": str(lookback)}
         with http_client(180, verify=self.settings.get("ca_bundle") or True) as c:
             if self.settings.get("esql"):
@@ -97,8 +96,11 @@ class ElasticAdapter(Adapter):
                 dsl = self.settings.get("dsl") or {"match_all": {}}
                 if isinstance(dsl, str):
                     dsl = json.loads(dsl)
-                rows = self.search(c, self.settings["index"], _fill(dsl, subs), int(self.settings.get("max_rows", 5000)),
-                                   self.settings.get("sort", "@timestamp:desc"))
+                cap = int(self.settings.get("max_rows", 5000))
+                # incremental pulls read oldest-first, so a capped page continues next run instead of skipping
+                default_sort = f"{self.settings.get('cursor_column', '@timestamp')}:asc" if self.sync_mode == "incremental" \
+                    else "@timestamp:desc"
+                rows = self.search(c, self.settings["index"], _fill(dsl, subs), cap, self.settings.get("sort", default_sort))
             else:
                 raise ValueError("elastic: set esql, or index (+ dsl)")
             hrow = self.esql(c, _fill(self.settings["health_esql"], subs))[:1] if self.settings.get("health_esql") else []
@@ -106,4 +108,8 @@ class ElasticAdapter(Adapter):
         if self.sync_mode == "incremental":
             t = newest(rows, self.settings.get("cursor_column", "@timestamp"))
             cursor = t.isoformat() if t else self.cursor
-        return siem_result(self, rows, hrow[0] if hrow else None, cursor, "Elastic")
+        res = siem_result(self, rows, hrow[0] if hrow else None, cursor, "Elastic")
+        if self.settings.get("index") and not self.settings.get("esql") and len(rows) >= int(self.settings.get("max_rows", 5000)):
+            res.complete = False
+            res.warnings.append("result hit max_rows: the rest is read next run (incremental) or missing (snapshot)")
+        return res

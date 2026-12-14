@@ -37,7 +37,7 @@ from .agents.core import (
 from .config import Settings
 from .metrics import build_snapshot, compute_kris, kri_coverage, lifecycle_kpis, manual_kpis, posture_score
 from .models import DailySnapshot, PipelineResult
-from .store import Store
+from .store import Store, open_store
 from .verticals import load_vertical
 
 log = logging.getLogger("lodestar")
@@ -68,7 +68,7 @@ def build_pipeline(settings: Settings) -> list[BaseAgent]:
 class Orchestrator:
     def __init__(self, settings: Settings, store: Store | None = None, dataset: dict | None = None):
         self.settings = settings
-        self.store = store or Store(settings.sqlite_path, keep_runs=int((settings.raw.get("storage") or {}).get("keep_runs", 5)))
+        self.store = store or open_store(settings)
         self.dataset = dataset if dataset is not None else (
             load_dataset(settings.demo_dataset) if settings.mode == "demo" else None)
         if self.dataset:

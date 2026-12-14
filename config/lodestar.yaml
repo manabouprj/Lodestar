@@ -117,10 +117,21 @@ threat_hunt:
 kpis_manual: {}
 #  phishing_click_rate_pct: {value: 4.2, as_of: 2026-09-01, max_age_days: 100, source: "Awareness platform Q3"}
 
+# Optional Claude narrative for the brief. Numbers stay deterministic: any figure the model writes
+# that is not in the scored data is discarded and the template text is used instead.
 llm:
-  provider: none                # none | anthropic  (needs ANTHROPIC_API_KEY env)
-  model: claude-sonnet-4-5
-  max_tokens: 400
+  provider: none                # none | anthropic | foundry | bedrock   (env LODESTAR_LLM_PROVIDER overrides)
+  model: claude-opus-5-5        # foundry: your deployment name; bedrock: anthropic.claude-opus-5-5
+  effort: low                   # low is enough for a short grounded summary
+  max_tokens: 16000             # includes thinking tokens
+  timeout_seconds: 120
+  fallbacks: default            # anthropic only: server-side fallback on refusal (none to disable)
+  fallback_model: null          # foundry / bedrock: model or deployment to retry once on refusal
+  foundry:                      # Azure AI Foundry (Microsoft Foundry)
+    resource: ${ANTHROPIC_FOUNDRY_RESOURCE:-}   # <resource>.services.ai.azure.com
+    auth: entra                 # entra (managed identity / DefaultAzureCredential) | api_key (ANTHROPIC_FOUNDRY_API_KEY)
+  bedrock:                      # Amazon Bedrock; credentials from the AWS default chain (task role / IRSA)
+    region: ${AWS_REGION:-}
 
 itsm:
   provider: none                # none | servicenow | jira
@@ -146,6 +157,7 @@ chatops:
     webhook_url: ${SLACK_WEBHOOK_URL:-}        # alternative: post-only incoming webhook
     channel: "#security-leadership"
     user_roles: {}                             # {U0123ABCD: ciso, U0456EFGH: analyst}
+    default_role: exec                         # role for unmapped users; null = refuse unmapped users
     team_channels: {}                          # {"Identity & Access": "#iam-team"}
     channel_orgs: {}                           # multi-tenant: {C0123ABCD: acme-bank}
   teams:
@@ -153,6 +165,7 @@ chatops:
     workflow_url: ${TEAMS_WORKFLOW_URL:-}      # Teams Workflows "post to channel when a webhook request is received"
     outgoing_webhook_token: ${TEAMS_OUTGOING_WEBHOOK_TOKEN:-}
     user_roles: {}                             # {"<entra-object-id>": ciso}
+    default_role: exec                         # role for unmapped users; null = refuse unmapped users
 
 # One entry per control domain. adapter: mock | file_drop | webhook | ms_graph_security | entra_identity_protection | tenable_vm
 connectors:

@@ -28,7 +28,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .base import Adapter, AdapterResult, http_client, request_with_retry
-from .file_drop import parse_dt
 from .siem import flatten, newest, siem_result
 
 PLACEHOLDERS = ("{since}", "{since_epoch}", "{since_ms}")
@@ -85,7 +84,7 @@ class HttpJsonAdapter(Adapter):
     def fetch(self, ctx) -> AdapterResult:
         self.require("url")
         lookback = int(self.settings.get("lookback_days", 7))
-        since = parse_dt(self.cursor) if self.cursor else datetime.now(timezone.utc) - timedelta(days=lookback)
+        since = self.since_cursor() if self.cursor else datetime.now(timezone.utc) - timedelta(days=lookback)
         subs = {"{since}": since.strftime("%Y-%m-%dT%H:%M:%SZ"), "{since_epoch}": str(int(since.timestamp())),
                 "{since_ms}": str(int(since.timestamp() * 1000))}
         method = str(self.settings.get("method", "GET")).upper()
@@ -102,8 +101,13 @@ class HttpJsonAdapter(Adapter):
                 r = request_with_retry(c, method, url, params=params if pages == 0 else None,
                                        json=body if method != "GET" else None, headers=headers)
                 data = r.json()
-                items = _get(data, self.settings.get("records", ""))
-                items = items if isinstance(items, list) else []
+                rec_path = self.settings.get("records", "")
+                items = _get(data, rec_path)
+                if not isinstance(items, list):
+                    if rec_path and items is None and not self.settings.get("records_optional"):
+                        # a changed response shape must fail the pull, not look like "everything was fixed"
+                        raise RuntimeError(f"records path '{rec_path}' not found in the response")
+                    items = []
                 rows += [flatten(i) if isinstance(i, dict) else {"value": i} for i in items]
                 pages += 1
                 kind = pag.get("type", "none")
@@ -114,8 +118,14 @@ class HttpJsonAdapter(Adapter):
                 else:
                     nxt = None
                 url = str(nxt) if nxt and str(nxt) != url else None
+        truncated = bool(url)            # stopped at max_pages with another page waiting
         cursor = self.cursor
-        if self.sync_mode == "incremental":
+        if self.sync_mode == "incremental" and not truncated:   # a cut-short pull keeps the old cursor: no gaps
             t = newest(rows, self.settings.get("cursor_column", "timestamp"))
             cursor = t.isoformat() if t else self.cursor
-        return siem_result(self, rows, None, cursor, "REST API")
+        res = siem_result(self, rows, None, cursor, "REST API")
+        if truncated:
+            res.complete = False
+            res.warnings.append(f"stopped at max_pages={self.settings.get('max_pages', 20)} with more pages waiting; "
+                                "findings will not be resolved from this pull")
+        return res

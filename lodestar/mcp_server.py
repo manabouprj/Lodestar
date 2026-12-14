@@ -210,7 +210,7 @@ def build_server(hub: Hub) -> MCPServer:
         t = (text or "").lower()
         rows = [f for f in r.findings
                 if (status == "all" or (status == "open" and f.status in ACTIVE) or f.status.value == status)
-                and (not t or t in f.title.lower() or t in f.finding_id.lower())
+                and (not t or t in safe_title(f).lower() or t in f.finding_id.lower())
                 and (domain is None or f.domain.value == domain) and sev_ok(f)
                 and (asset is None or f.asset_id == asset) and (cve is None or (f.cve or "").upper() == cve.upper())]
         rows.sort(key=lambda f: -f.score)

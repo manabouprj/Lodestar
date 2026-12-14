@@ -27,25 +27,30 @@ import hmac
 import json
 import os
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Optional
+from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
 
 from .. import __version__
 from ..config import Settings, load_tenants
 from ..dashboard import build_payload
 from ..itsm import submit_once
 from ..models import Domain, Horizon, PipelineResult, Status
+from ..redact import redact
 from ..reporting import render
-from ..store import Store
+from ..store import Store, open_store
 from ..web import render_dashboard, slug
 from .auth import (
     CSRF_COOKIE,
     FLOW_COOKIE,
     OIDC,
+    ROLE_RANK,
     SESSION_COOKIE,
     Principal,
     check_csrf,
@@ -55,6 +60,22 @@ from .auth import (
 )
 
 MAX_INGEST_BYTES = 5 * 1024 * 1024
+MAX_CHAT_BYTES = 256 * 1024          # Slack / Teams / dashboard chat payloads are small
+
+
+async def _read_body(request: Request, limit: int = MAX_CHAT_BYTES) -> bytes:
+    """Read the body with a hard cap. Content-Length alone is not enough: chunked uploads carry none."""
+    try:
+        if int(request.headers.get("content-length") or 0) > limit:
+            raise HTTPException(413, "Payload too large")
+    except ValueError as exc:
+        raise HTTPException(400, "Bad Content-Length") from exc
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf += chunk
+        if len(buf) > limit:
+            raise HTTPException(413, "Payload too large")
+    return bytes(buf)
 
 
 @lru_cache(maxsize=1)
@@ -77,7 +98,7 @@ def tenant(org_key: str | None) -> Settings:
 @lru_cache(maxsize=1)
 def get_store() -> Store:
     s = get_settings()
-    return Store(s.sqlite_path, keep_runs=int((s.raw.get("storage") or {}).get("keep_runs", 5)))
+    return open_store(s)
 
 
 @lru_cache(maxsize=1)
@@ -152,9 +173,21 @@ def _mcp_gate():
 MCP_GATE = _mcp_gate()
 
 
+def _check_production_settings() -> None:
+    """Fail fast on settings that only break later, under load or behind a load balancer."""
+    s = get_settings()
+    if s.mode != "live":
+        return
+    secret = os.environ.get("LODESTAR_SESSION_SECRET", "")
+    if len(secret) < 32:
+        # without a shared secret every replica / worker / restart signs sessions with its own random key
+        raise RuntimeError("LODESTAR_SESSION_SECRET must be set (32+ random characters) when mode is live")
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Start a fresh MCP server per API start-up (stateless streamable HTTP, JSON responses)."""
+    _check_production_settings()
     if not _mcp_enabled():
         MCP_GATE.inner = None
         yield
@@ -327,15 +360,15 @@ def oidc_login(request: Request):
 @app.get("/auth/callback", name="oidc_callback")
 def oidc_callback(request: Request, code: str = "", state: str = "", error: str = "", error_description: str = ""):
     if error:
-        return RedirectResponse(f"/login?error={error_description or error}", status_code=303)
+        return RedirectResponse("/login?" + urlencode({"error": (error_description or error)[:200]}), status_code=303)
     try:
         claims = get_oidc().finish(code, state, request.cookies.get(FLOW_COOKIE), _redirect_uri(request))
         p = get_oidc().principal(claims)
     except PermissionError as exc:
         get_store().audit("oidc", "login_denied", {"reason": str(exc)})
-        return RedirectResponse(f"/login?error={exc}", status_code=303)
+        return RedirectResponse("/login?" + urlencode({"error": str(exc)[:200]}), status_code=303)
     except Exception as exc:
-        get_store().audit("oidc", "login_failed", {"error": f"{type(exc).__name__}: {exc}"[:300]})
+        get_store().audit("oidc", "login_failed", {"error": f"{type(exc).__name__}: {redact(exc)}"})
         return RedirectResponse("/login?error=Single sign-on failed - see the audit log", status_code=303)
     resp = RedirectResponse("/", status_code=303)
     set_login_cookies(resp, p, secure=_secure_cookies())
@@ -451,7 +484,7 @@ def decisions(org: Optional[str] = None, status: Optional[str] = "pending", p: P
 
 async def _json(request: Request) -> dict:
     try:
-        body = await request.json()
+        body = json.loads(await _read_body(request))
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise HTTPException(400, "Body must be a JSON object") from exc
     if not isinstance(body, dict):
@@ -463,10 +496,13 @@ async def _json(request: Request) -> dict:
 async def decide(decision_id: str, request: Request, org: Optional[str] = None, p: Principal = Depends(need("analyst"))):
     from ..decisions import DecisionError, record
     body = await _json(request)
-    try:
+
+    def _do():
         r = _result(get_store(), org, p)
         return record(get_store(), r, decision_id, str(body.get("choice", "")), p.role, actor=p.actor,
                       note=str(body.get("note", "")), channel="dashboard", itsm_cfg=tenant(slug(r.org_name)).itsm)
+    try:
+        return await run_in_threadpool(_do)
     except DecisionError as exc:
         raise HTTPException(exc.code, str(exc)) from exc
 
@@ -515,10 +551,45 @@ def _recorder(org: Optional[str], channel: str, actor: str):
 @app.post("/api/chat/ask")
 async def chat_ask(request: Request, org: Optional[str] = None, p: Principal = Depends(need("exec"))):
     body = await _json(request)
-    org = org or next(iter(_results(get_store(), p)), None)
-    reply = _chat(org, p).handle(str(body.get("text", ""))[:500], p.role, _recorder(org, "dashboard-chat", p.actor))
+
+    def _do():
+        o = org or next(iter(_results(get_store(), p)), None)
+        return _chat(o, p).handle(str(body.get("text", ""))[:500], p.role, _recorder(o, "dashboard-chat", p.actor))
+    reply = (await run_in_threadpool(_do)).rendered("md")
     return {"title": reply.title, "lines": reply.lines, "intent": reply.intent,
             "buttons": [b.__dict__ for b in reply.buttons]}
+
+
+_SEEN_EVENTS: "OrderedDict[str, float]" = OrderedDict()
+
+
+def _first_delivery(event_id: str, ttl: float = 600.0) -> bool:
+    """In-process de-duplication of Slack event ids (Slack also sends X-Slack-Retry-Num on retries)."""
+    if not event_id:
+        return True
+    now = time.time()
+    while _SEEN_EVENTS and next(iter(_SEEN_EVENTS.values())) < now - ttl:
+        _SEEN_EVENTS.popitem(last=False)
+    if event_id in _SEEN_EVENTS:
+        return False
+    _SEEN_EVENTS[event_id] = now
+    return True
+
+
+def _log_background_error(fut) -> None:
+    exc = fut.exception()
+    if exc is not None:
+        import logging
+        logging.getLogger("lodestar.chat").warning("chat reply failed: %s", redact(f"{type(exc).__name__}: {exc}"))
+
+
+def _unknown_user(role: str):
+    """Chat users with no role mapping get nothing when chatops.<channel>.default_role is 'none'."""
+    if role in ROLE_RANK:
+        return None
+    from ..chatops.engine import ChatReply
+    return ChatReply("Not authorised", ["Your chat account is not mapped to a LODESTAR role. Ask the LODESTAR "
+                                         "administrator to add you to chatops user_roles."], intent="refused")
 
 
 @app.post("/api/chat/slack/commands")
@@ -527,19 +598,19 @@ async def slack_command(request: Request):
 
     from ..chatops import slack
     cfg = (get_settings().chatops or {}).get("slack") or {}
-    body = await request.body()
+    body = await _read_body(request)
     if not slack.verify(cfg.get("signing_secret", ""), request.headers.get("X-Slack-Request-Timestamp", ""), body,
                         request.headers.get("X-Slack-Signature", "")):
         raise HTTPException(401, "Invalid Slack signature")
     form = {k: v[0] for k, v in parse_qs(body.decode()).items()}
     user = form.get("user_id", "")
     role = slack.role_for(user, cfg)
-    org = _chat_org("slack", form.get("channel_id"))
-    refusal = _unmapped_chat(org)
-    if refusal:
-        return slack.message(refusal)
-    reply = _chat(org).handle(form.get("text", ""), role, _recorder(org, "slack", user))
-    return slack.message(reply)
+
+    def _do():
+        org = _chat_org("slack", form.get("channel_id"))
+        return _unmapped_chat(org) or _unknown_user(role) or \
+            _chat(org).handle(form.get("text", ""), role, _recorder(org, "slack", user))
+    return slack.message(await run_in_threadpool(_do))
 
 
 @app.post("/api/chat/slack/interactions")
@@ -548,21 +619,25 @@ async def slack_interaction(request: Request):
 
     from ..chatops import slack
     cfg = (get_settings().chatops or {}).get("slack") or {}
-    body = await request.body()
+    body = await _read_body(request)
     if not slack.verify(cfg.get("signing_secret", ""), request.headers.get("X-Slack-Request-Timestamp", ""), body,
                         request.headers.get("X-Slack-Signature", "")):
         raise HTTPException(401, "Invalid Slack signature")
-    payload = json.loads(parse_qs(body.decode()).get("payload", ["{}"])[0])
-    user = (payload.get("user") or {}).get("id", "")
-    action = (payload.get("actions") or [{}])[0]
-    val = json.loads(action.get("value") or "{}")
-    org = _chat_org("slack", (payload.get("channel") or {}).get("id"))
-    refusal = _unmapped_chat(org)
-    if refusal:
-        return {"replace_original": False, "response_type": "ephemeral", "text": refusal.title, "blocks": slack.blocks(refusal)}
-    reply = _chat(org).handle(f"decide {val.get('d', '')} {val.get('c', '')}", slack.role_for(user, cfg),
-                              _recorder(org, "slack", user))
-    return {"replace_original": False, "response_type": "ephemeral", "text": reply.title, "blocks": slack.blocks(reply)}
+    try:
+        payload = json.loads(parse_qs(body.decode()).get("payload", ["{}"])[0])
+        user = (payload.get("user") or {}).get("id", "")
+        action = (payload.get("actions") or [{}])[0]
+        val = json.loads(action.get("value") or "{}")
+    except (ValueError, AttributeError, IndexError) as exc:
+        raise HTTPException(400, "Malformed Slack payload") from exc
+    role = slack.role_for(user, cfg)
+
+    def _do():
+        org = _chat_org("slack", (payload.get("channel") or {}).get("id"))
+        return _unmapped_chat(org) or _unknown_user(role) or \
+            _chat(org).handle(f"decide {val.get('d', '')} {val.get('c', '')}", role, _recorder(org, "slack", user))
+    reply = await run_in_threadpool(_do)
+    return {"replace_original": False, "response_type": "ephemeral", "text": reply.rendered("plain").title, "blocks": slack.blocks(reply)}
 
 
 @app.post("/api/chat/slack/events")
@@ -571,23 +646,35 @@ async def slack_events(request: Request):
 
     from ..chatops import slack
     cfg = (get_settings().chatops or {}).get("slack") or {}
-    body = await request.body()
+    body = await _read_body(request)
     if not slack.verify(cfg.get("signing_secret", ""), request.headers.get("X-Slack-Request-Timestamp", ""), body,
                         request.headers.get("X-Slack-Signature", "")):
         raise HTTPException(401, "Invalid Slack signature")
-    data = json.loads(body)
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "Body must be JSON") from exc
     if data.get("type") == "url_verification":
         return {"challenge": data.get("challenge")}
     ev = data.get("event") or {}
     if ev.get("bot_id") or ev.get("type") not in ("app_mention", "message"):
         return {"ok": True}
+    # Slack retries an event it thinks was not acknowledged; answer each event once
+    if request.headers.get("X-Slack-Retry-Num") or not _first_delivery(str(data.get("event_id") or ev.get("ts") or "")):
+        return {"ok": True}
     import re as _re
     text = _re.sub(r"<@[A-Z0-9]+>", "", ev.get("text", "")).strip()
     user = ev.get("user", "")
-    org = _chat_org("slack", ev.get("channel"))
-    reply = _unmapped_chat(org) or _chat(org).handle(text, slack.role_for(user, cfg), _recorder(org, "slack", user))
-    # answer asynchronously - Slack requires the HTTP ack within 3 seconds
-    asyncio.get_running_loop().run_in_executor(None, lambda: slack.post(reply, cfg, ev.get("channel")))
+    role = slack.role_for(user, cfg)
+
+    def _answer():
+        org = _chat_org("slack", ev.get("channel"))
+        reply = _unmapped_chat(org) or _unknown_user(role) or \
+            _chat(org).handle(text, role, _recorder(org, "slack", user))
+        slack.post(reply, cfg, ev.get("channel"))
+    # answer in the background - Slack requires the HTTP ack within 3 seconds
+    fut = asyncio.get_running_loop().run_in_executor(None, _answer)
+    fut.add_done_callback(_log_background_error)
     return {"ok": True}
 
 
@@ -595,18 +682,22 @@ async def slack_events(request: Request):
 async def teams_message(request: Request, org: Optional[str] = None):
     from ..chatops import teams
     cfg = (get_settings().chatops or {}).get("teams") or {}
-    body = await request.body()
+    body = await _read_body(request)
     if not teams.verify(cfg.get("outgoing_webhook_token", ""), body, request.headers.get("Authorization", "")):
         raise HTTPException(401, "Invalid Teams signature")
-    act = json.loads(body)
+    try:
+        act = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "Body must be JSON") from exc
     who = (act.get("from") or {}).get("aadObjectId", "")
-    org = _chat_org("teams", query_org=org)
-    refusal = _unmapped_chat(org)
-    if refusal:
-        return teams.activity(refusal)
-    reply = _chat(org).handle(teams.strip_mention(act.get("text", "")), teams.role_for(who, cfg),
-                              _recorder(org, "teams", who))
-    return teams.activity(reply)
+    role = teams.role_for(who, cfg)
+    query_org = org
+
+    def _do():
+        o = _chat_org("teams", query_org=query_org)
+        return _unmapped_chat(o) or _unknown_user(role) or \
+            _chat(o).handle(teams.strip_mention(act.get("text", "")), role, _recorder(o, "teams", who))
+    return teams.activity(await run_in_threadpool(_do))
 
 
 @app.post("/api/run")
@@ -678,23 +769,12 @@ def _webhook_secret(base: str, org_key: str) -> str:
     return os.environ.get(base, "")
 
 
-def _too_large(request: Request) -> bool:
-    try:
-        return int(request.headers.get("content-length") or 0) > MAX_INGEST_BYTES
-    except ValueError:
-        return True
-
-
 @app.post("/api/ingest/hackerone")
 async def ingest_hackerone(request: Request):
     """HackerOne programme webhooks (report_created, report_triaged, report_severity_updated, bounty_awarded ...).
     Signature: X-H1-Signature: sha256=<hex HMAC-SHA256 of body> with the webhook secret (LODESTAR_H1_WEBHOOK_SECRET)."""
     from ..agents.connectors.adapters.hackerone import map_report
-    if _too_large(request):
-        raise HTTPException(413, "Payload too large")
-    body = await request.body()
-    if len(body) > MAX_INGEST_BYTES:
-        raise HTTPException(413, "Payload too large")
+    body = await _read_body(request, MAX_INGEST_BYTES)
     org_name, org_key = _ingest_org(request)
     if not verify_signature(body, request.headers.get("X-H1-Signature", ""), _webhook_secret("LODESTAR_H1_WEBHOOK_SECRET", org_key)):
         raise HTTPException(401, "Invalid or missing signature")
@@ -714,11 +794,7 @@ async def ingest_hackerone(request: Request):
 
 @app.post("/api/ingest/{domain}")
 async def ingest(domain: Domain, request: Request):
-    if _too_large(request):
-        raise HTTPException(413, "Payload too large")
-    body = await request.body()
-    if len(body) > MAX_INGEST_BYTES:
-        raise HTTPException(413, "Payload too large")
+    body = await _read_body(request, MAX_INGEST_BYTES)
     org_name, org_key = _ingest_org(request)
     ts = request.headers.get("X-Lodestar-Timestamp", "")
     require_ts = bool((get_settings().raw.get("security") or {}).get("webhook_require_timestamp"))

@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from ..models import PipelineResult
+from ..redact import redact
 from . import slack, teams
 from .engine import ChatEngine, ChatReply, _decision_line
 
@@ -27,7 +28,7 @@ def send(reply: ChatReply, cfg: dict[str, Any], only: str | None = None) -> list
         try:
             results.append({"channel": ch, **(slack.post(reply, cfg["slack"]) if ch == "slack" else teams.post(reply, cfg["teams"]))})
         except Exception as exc:  # never break the pipeline because chat is down
-            results.append({"channel": ch, "ok": False, "error": str(exc)})
+            results.append({"channel": ch, "ok": False, "error": redact(exc)})
     return results
 
 
@@ -39,7 +40,7 @@ def daily_brief(result: PipelineResult, cfg: dict[str, Any], only: str | None = 
             try:
                 out.append({"team": team, **slack.post(eng.team(team), cfg["slack"], channel)})
             except Exception as exc:
-                out.append({"team": team, "ok": False, "error": str(exc)})
+                out.append({"team": team, "ok": False, "error": redact(exc)})
     return out
 
 
@@ -92,7 +93,7 @@ def escalate(result: PipelineResult, store, cfg: dict[str, Any], now: datetime) 
         try:
             out.append({"escalation_channel": ch, **slack.post(reply, cfg["slack"], ch)})
         except Exception as exc:
-            out.append({"escalation_channel": ch, "ok": False, "error": str(exc)})
+            out.append({"escalation_channel": ch, "ok": False, "error": redact(exc)})
     return out
 
 
@@ -137,7 +138,7 @@ def ingestion_alerts(result: PipelineResult, store, ingestion_cfg: dict[str, Any
             else:
                 out.append({"channel": ch, **teams.post(reply, cfg["teams"])})
         except Exception as exc:  # never break the pipeline because chat is down
-            out.append({"channel": ch, "ok": False, "error": str(exc)})
+            out.append({"channel": ch, "ok": False, "error": redact(exc)})
     if acfg.get("webhook_url"):
         import httpx
         body = {"source": "lodestar", "org": org, "title": title,

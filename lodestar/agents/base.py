@@ -11,10 +11,11 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from ..models import Asset, ControlHealth, Correlation, Finding
+from ..redact import redact
 from ..verticals import VerticalProfile
 
 log = logging.getLogger("lodestar")
@@ -34,7 +35,7 @@ class AgentContext:
     ignore_cursor: bool = False              # True = fetch the full lookback window (sanity checks)
 
     def record(self, agent: str, event: str, **details: Any) -> None:
-        entry = {"ts": datetime.utcnow().isoformat() + "Z", "agent": agent, "event": event, **details}
+        entry = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "agent": agent, "event": event, **details}
         self.audit.append(entry)
         log.info("%s | %s | %s", agent, event, details)
 
@@ -71,7 +72,7 @@ class BaseAgent:
             ctx.record(self.name, "completed", ms=round((time.perf_counter() - start) * 1000, 1))
             return out
         except Exception as exc:  # an agent failure must never take down the pipeline
-            ctx.record(self.name, "failed", error=f"{type(exc).__name__}: {exc}")
+            ctx.record(self.name, "failed", error=f"{type(exc).__name__}: {redact(exc)}")
             log.exception("Agent %s failed", self.name)
             state.data_quality.setdefault("agent_failures", []).append({"agent": self.name, "error": str(exc)})
             return state

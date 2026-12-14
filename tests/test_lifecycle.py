@@ -2,6 +2,7 @@
 import shutil
 
 import yaml
+from conftest import sqlite_only
 
 from lodestar.config import ROOT, load_settings
 from lodestar.orchestrator import Orchestrator
@@ -73,6 +74,7 @@ def test_first_seen_is_sticky(tmp_path):
     assert f.first_seen.isoformat().startswith("2026-09-01")
 
 
+@sqlite_only
 def test_migration_from_v1_database(tmp_path):
     import sqlite3
     db = tmp_path / "old.db"

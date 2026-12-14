@@ -24,7 +24,10 @@ def render_dashboard(payloads: list[dict[str, Any]], *, demo: bool = False, api:
     orgs = {slug(p["org"]): p for p in payloads}
     data = {"orgs": orgs, "order": list(orgs), "default": default or (next(iter(orgs)) if orgs else None),
             "demo": demo, "api": api}
-    blob = json.dumps(data, separators=(",", ":"), default=str).replace("</", "<\\/")
+    # escape <, >, & so no string from a connector can close the <script> block or open a comment
+    blob = (json.dumps(data, separators=(",", ":"), default=str)
+            .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+            .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
     body = TEMPLATE.read_text(encoding="utf-8").replace("/*__LODESTAR_DATA__*/null", blob)
     if not full_document:
         return body

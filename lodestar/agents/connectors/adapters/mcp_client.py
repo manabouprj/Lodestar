@@ -31,7 +31,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .base import AdapterResult, http_client
-from .file_drop import parse_dt
 from .http_json import HttpJsonAdapter, _fill, _get
 from .siem import flatten, newest, siem_result
 
@@ -122,7 +121,7 @@ class McpClientAdapter(HttpJsonAdapter):
     def fetch(self, ctx) -> AdapterResult:
         self.require("url", "tool")
         lookback = int(self.settings.get("lookback_days", 7))
-        since = parse_dt(self.cursor) if self.cursor else datetime.now(timezone.utc) - timedelta(days=lookback)
+        since = self.since_cursor() if self.cursor else datetime.now(timezone.utc) - timedelta(days=lookback)
         subs = {"{since}": since.strftime("%Y-%m-%dT%H:%M:%SZ"), "{since_epoch}": str(int(since.timestamp())),
                 "{since_ms}": str(int(since.timestamp() * 1000))}
         args = _fill(self.settings.get("arguments") or {}, subs)

@@ -1,9 +1,16 @@
-"""Persistence - SQLite (WAL) with versioned schema migrations.
+"""Persistence - SQLite (WAL) or PostgreSQL, with versioned schema migrations.
 
-SQLite is the supported production store for single-node deployments (one
-server, any number of tenants with a few thousand open findings each). All
-writes go through short transactions; cross-process runs are serialised with
-lease locks in the `locks` table, so the API, scheduler and CLI can share a DB.
+Two back ends, one schema and one set of queries (written in SQLite dialect, translated for PostgreSQL):
+
+* SQLite (default, `storage.sqlite_path`) - single node on a LOCAL disk (a VM, a laptop, docker compose).
+  Do not put the SQLite file on a network share (Azure Files, Amazon EFS, NFS/SMB): WAL needs shared memory
+  and network file locking is unreliable, which corrupts databases.
+* PostgreSQL (`storage.database_url` / env LODESTAR_DATABASE_URL = postgresql://...) - cloud deployments
+  (Azure Database for PostgreSQL Flexible Server, Amazon RDS / Aurora PostgreSQL), several API replicas plus
+  the scheduler. Needs the `postgres` extra (psycopg + psycopg-pool).
+
+All writes go through short transactions; cross-process runs are serialised with lease locks in the `locks`
+table, so the API replicas, scheduler and CLI can share one database.
 
 Tables
   runs             last N pipeline results per org (dashboard / API source)
@@ -20,14 +27,17 @@ Tables
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import re
 import socket
 import sqlite3
 import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -78,6 +88,95 @@ MIGRATIONS: list[str] = [
 ]
 
 
+# PostgreSQL: the same schema as SQLite after every migration above (no legacy PostgreSQL databases exist, so the
+# baseline is the current schema; versions 2 and 3 are folded into it). A future migration N is appended to BOTH
+# lists - MIGRATIONS[N-1] in SQLite dialect and PG_MIGRATIONS[N-1] in PostgreSQL dialect.
+PG_MIGRATIONS: list[str] = [
+    """
+    CREATE TABLE IF NOT EXISTS runs (id BIGSERIAL PRIMARY KEY, org TEXT, generated_at TEXT, result TEXT);
+    CREATE INDEX IF NOT EXISTS ix_runs_org ON runs (org, id);
+    CREATE TABLE IF NOT EXISTS snapshots (org TEXT, date TEXT, data TEXT, PRIMARY KEY (org, date));
+    CREATE TABLE IF NOT EXISTS findings (org TEXT, finding_id TEXT, domain TEXT, status TEXT, score DOUBLE PRECISION,
+        horizon TEXT, first_seen TEXT, resolved_at TEXT, data TEXT, last_seen TEXT, missed_runs INTEGER DEFAULT 0,
+        resolution TEXT, PRIMARY KEY (org, finding_id));
+    CREATE INDEX IF NOT EXISTS ix_findings_open ON findings (org, resolved_at);
+    CREATE TABLE IF NOT EXISTS decisions (org TEXT, decision_id TEXT, first_raised TEXT, status TEXT DEFAULT 'pending',
+        choice TEXT, role TEXT, note TEXT, decided_at TEXT, PRIMARY KEY (org, decision_id));
+    CREATE TABLE IF NOT EXISTS audit (id BIGSERIAL PRIMARY KEY, ts TEXT, actor TEXT, event TEXT, details TEXT);
+    CREATE INDEX IF NOT EXISTS ix_audit_ts ON audit (ts);
+    CREATE TABLE IF NOT EXISTS connector_state (org TEXT, source_key TEXT, cursor TEXT, last_success TEXT,
+        last_attempt TEXT, last_error TEXT, items INTEGER, failures INTEGER DEFAULT 0, health TEXT, monitor TEXT,
+        PRIMARY KEY (org, source_key));
+    CREATE TABLE IF NOT EXISTS webhook_items (org TEXT, domain TEXT, finding_id TEXT, received_at TEXT, data TEXT,
+        PRIMARY KEY (org, domain, finding_id));
+    CREATE TABLE IF NOT EXISTS webhook_health2 (org TEXT, domain TEXT, received_at TEXT, data TEXT, PRIMARY KEY (org, domain));
+    CREATE TABLE IF NOT EXISTS escalations (org TEXT, decision_id TEXT, stage TEXT, sent_at TEXT,
+        PRIMARY KEY (org, decision_id, stage));
+    CREATE TABLE IF NOT EXISTS itsm_tickets (org TEXT, action_id TEXT, ref TEXT, url TEXT, created TEXT,
+        PRIMARY KEY (org, action_id));
+    CREATE TABLE IF NOT EXISTS locks (name TEXT PRIMARY KEY, holder TEXT, expires DOUBLE PRECISION);
+    CREATE TABLE IF NOT EXISTS source_runs (id BIGSERIAL PRIMARY KEY, org TEXT, source_key TEXT, at TEXT, status TEXT,
+        items INTEGER, warnings INTEGER);
+    CREATE INDEX IF NOT EXISTS ix_source_runs ON source_runs (org, source_key, at)
+    """,
+    "",
+    "",
+]
+assert len(PG_MIGRATIONS) == len(MIGRATIONS), "every migration needs a PostgreSQL counterpart"
+
+# primary keys, for translating INSERT OR REPLACE into INSERT ... ON CONFLICT (pk) DO UPDATE
+_PK = {"snapshots": ("org", "date"), "webhook_items": ("org", "domain", "finding_id"),
+       "webhook_health2": ("org", "domain"), "findings": ("org", "finding_id")}
+_UPSERT_RE = re.compile(r"^\s*INSERT OR (IGNORE|REPLACE) INTO (\w+) \(([^)]*)\)", re.S)
+
+
+@lru_cache(maxsize=512)
+def to_postgres(sql: str) -> str:
+    """Translate one statement from the SQLite dialect used in this module to PostgreSQL."""
+    s = sql.replace("%", "%%").replace("?", "%s")
+    s = s.replace("MIN(findings.first_seen, excluded.first_seen)", "LEAST(findings.first_seen, excluded.first_seen)")
+    s = s.replace(", rowid DESC", ", id DESC")
+    m = _UPSERT_RE.match(s)
+    if m:
+        kind, table, cols = m.group(1), m.group(2), [c.strip() for c in m.group(3).split(",")]
+        s = s[:m.start()] + f"INSERT INTO {table} ({m.group(3)})" + s[m.end():]
+        if kind == "IGNORE":
+            s = s.rstrip() + " ON CONFLICT DO NOTHING"
+        else:
+            pk = _PK[table]
+            sets = ", ".join(f"{c}=EXCLUDED.{c}" for c in cols if c not in pk)
+            s = s.rstrip() + f" ON CONFLICT ({', '.join(pk)}) DO UPDATE SET {sets}"
+    return s
+
+
+def is_postgres_url(target: Any) -> bool:
+    return isinstance(target, str) and target.split("://", 1)[0] in ("postgres", "postgresql", "postgresql+psycopg")
+
+
+def redact_url(url: str) -> str:
+    """postgresql://user:secret@host/db -> postgresql://user:***@host/db (for logs and doctor output)."""
+    return re.sub(r"(://[^:/@]+):[^@]*@", r"\1:***@", str(url))
+
+
+class _Conn:
+    """Thin DB-API adapter: callers write SQLite-dialect SQL; PostgreSQL connections translate it."""
+
+    def __init__(self, raw: Any, pg: bool):
+        self.raw, self.pg = raw, pg
+
+    def execute(self, sql: str, params: Any = ()):
+        return self.raw.execute(to_postgres(sql) if self.pg else sql, tuple(params))
+
+    def executemany(self, sql: str, seq):
+        rows = [tuple(r) for r in seq]
+        if not self.pg:
+            return self.raw.executemany(sql, rows)
+        cur = self.raw.cursor()
+        if rows:
+            cur.executemany(to_postgres(sql), rows)
+        return cur
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -99,23 +198,93 @@ class LockBusy(RuntimeError):
     pass
 
 
+class StoreError(RuntimeError):
+    pass
+
+
+_POOLS: dict[str, Any] = {}
+_POOLS_LOCK = threading.Lock()
+
+
+def close_pools() -> None:
+    """Close every PostgreSQL pool (at process exit), so CLI runs end at once instead of waiting on pool threads."""
+    with _POOLS_LOCK:
+        pools = list(_POOLS.values())
+        _POOLS.clear()
+    for pool in pools:
+        try:
+            pool.close(timeout=2)
+        except Exception:      # pragma: no cover - best effort at shutdown
+            pass
+
+
+def _pg_pool(url: str):
+    """One connection pool per database URL and process (API replicas, scheduler and CLI each have their own)."""
+    with _POOLS_LOCK:
+        if url not in _POOLS:
+            try:
+                from psycopg_pool import ConnectionPool
+            except ImportError as exc:      # pragma: no cover - depends on the installed extras
+                raise StoreError("PostgreSQL storage needs the 'postgres' extra: pip install 'lodestar-security[postgres]'") from exc
+            _POOLS[url] = ConnectionPool(url, min_size=int(os.environ.get("LODESTAR_DB_POOL_MIN", "1")),
+                                         max_size=int(os.environ.get("LODESTAR_DB_POOL_MAX", "10")),
+                                         kwargs={"autocommit": False, "application_name": "lodestar"},
+                                         timeout=30, open=True, name="lodestar")
+            if len(_POOLS) == 1:
+                atexit.register(close_pools)
+        return _POOLS[url]
+
+
+def open_store(settings: Any, keep_runs: int | None = None) -> "Store":
+    """The store a Settings object points at (PostgreSQL URL if configured, else the SQLite file)."""
+    if keep_runs is None:
+        keep_runs = int((settings.raw.get("storage") or {}).get("keep_runs", 5))
+    return Store(getattr(settings, "database_url", None) or settings.sqlite_path, keep_runs=keep_runs)
+
+
 class Store:
     def __init__(self, path: Path | str, keep_runs: int = 5):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.pg = is_postgres_url(path)
+        if self.pg:
+            self.url, self.path = str(path), None
+        else:
+            self.url, self.path = None, Path(path)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         self.keep_runs = max(1, int(keep_runs))
         self._lock = threading.Lock()
         self._cache: dict[str, tuple[int, PipelineResult]] = {}
         self._migrate()
 
-    def _conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=30)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=30000")
-        return conn
+    @property
+    def backend(self) -> str:
+        return "postgresql" if self.pg else "sqlite"
+
+    @property
+    def location(self) -> str:
+        """Where the data lives, safe to print (no password)."""
+        return redact_url(self.url) if self.pg else str(self.path)
+
+    @contextmanager
+    def _conn(self) -> Iterator[_Conn]:
+        """One short transaction: commit on success, roll back on error, always release the connection
+        (sqlite3's own context manager commits but never closes, which leaks file handles)."""
+        if self.pg:
+            with _pg_pool(self.url).connection() as raw:     # the pool commits / rolls back and returns it
+                yield _Conn(raw, True)
+            return
+        raw = sqlite3.connect(self.path, timeout=30)
+        try:
+            raw.execute("PRAGMA journal_mode=WAL")
+            raw.execute("PRAGMA busy_timeout=30000")
+            with raw:
+                yield _Conn(raw, False)
+        finally:
+            raw.close()
 
     # ---- schema -------------------------------------------------------------
     def _migrate(self) -> None:
+        if self.pg:
+            return self._migrate_pg()
         with self._lock, self._conn() as c:
             c.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER)")
             row = c.execute("SELECT MAX(version) FROM schema_version").fetchone()
@@ -134,6 +303,18 @@ class Store:
                     except sqlite3.OperationalError as exc:  # idempotent re-run (column already exists)
                         if "duplicate column" not in str(exc):
                             raise
+                c.execute("INSERT INTO schema_version VALUES (?)", (version,))
+
+    def _migrate_pg(self) -> None:
+        with self._lock, self._conn() as c:
+            c.execute("SELECT pg_advisory_xact_lock(?)", (0x10D357A2,))   # one replica migrates, the others wait
+            c.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER)")
+            current = c.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] or 0
+            for version, script in enumerate(PG_MIGRATIONS, start=1):
+                if version <= current:
+                    continue
+                for stmt in [x.strip() for x in script.split(";") if x.strip()]:
+                    c.raw.execute(stmt)
                 c.execute("INSERT INTO schema_version VALUES (?)", (version,))
 
     def schema_version(self) -> int:
@@ -173,8 +354,12 @@ class Store:
         now = _now().isoformat()
         org = result.org_name
         with self._lock, self._conn() as c:
-            cur = c.execute("INSERT INTO runs (org, generated_at, result) VALUES (?,?,?)",
-                            (org, result.generated_at.isoformat(), payload))
+            if self.pg:
+                run_id = int(c.execute("INSERT INTO runs (org, generated_at, result) VALUES (?,?,?) RETURNING id",
+                                       (org, result.generated_at.isoformat(), payload)).fetchone()[0])
+            else:
+                run_id = int(c.execute("INSERT INTO runs (org, generated_at, result) VALUES (?,?,?)",
+                                       (org, result.generated_at.isoformat(), payload)).lastrowid)
             c.execute("INSERT OR REPLACE INTO snapshots (org, date, data) VALUES (?,?,?)",
                       (org, result.snapshot.date, result.snapshot.model_dump_json()))
             missed = lifecycle.get("missed", {})
@@ -196,7 +381,9 @@ class Store:
                      _iso(f.first_seen), resolved_at, f.model_dump_json(), _iso(f.last_seen),
                      int(missed.get(f.finding_id, 0)), "closed at source" if closed else None))
             # LODESTAR-generated findings (control health, ingestion monitor) raised after the LifecycleAgent ran
-            raised = {f.finding_id for f in result.findings if f.source.startswith("lodestar.")
+            # and findings re-derived later in the run (threat-intel fan-out) stay open when they are present
+            raised = {f.finding_id for f in result.findings
+                      if (f.source.startswith("lodestar.") or f.evidence.get("_fanned_from"))
                       and f.status.value not in ("resolved", "false_positive")}
             for fid, reason in (lifecycle.get("resolve") or {}).items():
                 if fid in raised:
@@ -205,7 +392,6 @@ class Store:
                           "WHERE org=? AND finding_id=?", (now, reason, org, fid))
             c.execute("DELETE FROM runs WHERE org=? AND id NOT IN (SELECT id FROM runs WHERE org=? ORDER BY id DESC LIMIT ?)",
                       (org, org, self.keep_runs))
-            run_id = int(cur.lastrowid)
         self._cache[org] = (run_id, result)
         return run_id
 
@@ -447,11 +633,19 @@ class Store:
         return out
 
     def backup(self, dest: Path | str) -> Path:
-        """Consistent online backup (safe while the API and scheduler are running)."""
+        """Consistent online backup (safe while the API and scheduler are running). SQLite only: PostgreSQL is
+        backed up by the managed service (point-in-time restore) or pg_dump."""
+        if self.pg:
+            raise StoreError("PostgreSQL is backed up by the database service (point-in-time restore) or pg_dump, "
+                             "not by `lodestar backup`")
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        with self._conn() as src, sqlite3.connect(dest) as dst:
+        src, dst = sqlite3.connect(self.path, timeout=30), sqlite3.connect(dest)
+        try:
             src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
         return dest
 
     def ping(self) -> bool:

@@ -66,7 +66,7 @@ class IngestionMonitorAgent(BaseAgent):
             exp = expectations(ctx.settings, info)
             checks: list[Check] = quality_checks(info, by_src.get(key, []), state.assets, exp, now)
             hist = ctx.store.source_history(org, key, int(exp.get("baseline_runs", 14)) + 1) if ctx.store is not None else []
-            if info.get("status") in ("ok", "no_data") and hist and not ctx.dry_run:
+            if info.get("status") in ("ok", "no_data", "partial", "volume_drop") and hist and not ctx.dry_run:
                 hist = hist[1:]                # drop this run's own record
             state_, detail = classify(info, st, checks, hist, exp, now, prev)
             since = prev.get("since") if prev.get("state") == state_ else now.isoformat()

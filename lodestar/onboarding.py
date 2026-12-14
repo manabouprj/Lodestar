@@ -314,16 +314,19 @@ def doctor(config: str | None = None, online: bool = False) -> Report:
         r.fail("secrets", "webhook connectors configured but LODESTAR_WEBHOOK_SECRET is empty", "set it in .env")
     if live and not os.environ.get("LODESTAR_METRICS_TOKEN"):
         r.warn("ops", "LODESTAR_METRICS_TOKEN not set - /metrics disabled", "set it to enable Prometheus scraping")
-    if live and not (raw.get("ops") or {}).get("backup_dir"):
+    if live and not base.database_url and not (raw.get("ops") or {}).get("backup_dir"):
         r.warn("ops", "no ops.backup_dir - nightly backups are off", "set ops.backup_dir and keep copies off the host")
     # store
-    from .store import Store
+    from .store import open_store
     try:
-        store = Store(base.sqlite_path)
+        store = open_store(base)
         store.ping()
-        r.ok("store", f"{base.sqlite_path} writable, schema v{store.schema_version()}")
+        r.ok("store", f"{store.backend} {store.location} writable, schema v{store.schema_version()}")
     except Exception as exc:
-        r.fail("store", f"cannot open {base.sqlite_path}: {exc}", "check the folder exists and is writable")
+        where = "the PostgreSQL database (LODESTAR_DATABASE_URL)" if base.database_url else str(base.sqlite_path)
+        r.fail("store", f"cannot open {where}: {type(exc).__name__}",
+               "check the database URL, firewall / private endpoint and credentials" if base.database_url
+               else "check the folder exists and is writable")
         return r
     # per organisation
     for t in tenants:
@@ -423,6 +426,27 @@ def doctor(config: str | None = None, online: bool = False) -> Report:
                    "map your Entra / Okta group ids to ciso / analyst / exec")
         else:
             r.ok("sso", f"OIDC issuer {oidc['issuer']} with {len(oidc['role_map'])} role mapping(s)")
+    # model (Claude via Anthropic API, Microsoft Foundry or Amazon Bedrock)
+    from .llm import check as llm_check
+    ok, detail = llm_check(base.llm, live=online)
+    if ok:
+        r.ok("llm", detail)
+    else:
+        r.fail("llm", detail, "see the llm block in config/lodestar.yaml and docs/DEPLOY_AZURE.md / DEPLOY_AWS.md")
+    # production settings
+    if live:
+        if len(os.environ.get("LODESTAR_SESSION_SECRET", "")) < 32:
+            r.fail("security", "LODESTAR_SESSION_SECRET is not set (32+ characters): the API will not start in live mode",
+                   "python -c \"import secrets; print(secrets.token_urlsafe(48))\"")
+        if not base.database_url:
+            r.warn("storage", "SQLite: fine for one container on a local disk; use PostgreSQL for several replicas "
+                   "or network file shares", "set LODESTAR_DATABASE_URL=postgresql://...")
+        for ch in ("slack", "teams"):
+            c = ((raw.get("chatops") or {}).get(ch) or {})
+            if c and c.get("enabled", True) and any(c.get(k) for k in ("signing_secret", "outgoing_webhook_token")) \
+                    and c.get("default_role", "exec") not in (None, "", "none"):
+                r.warn("chatops", f"{ch}: users not in user_roles get the '{c.get('default_role', 'exec')}' role",
+                       f"set chatops.{ch}.default_role: none and list people in user_roles")
     # network
     if online:
         _online_checks(r, tenants, raw)

@@ -1,0 +1,13 @@
+{
+  "env": {
+    "OIDC_ISSUER": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+    "OIDC_CLIENT_ID": "<app-registration-client-id>",
+    "AZ_TENANT_ID": "<tenant-id>",
+    "AZ_CLIENT_ID": "<connector-app-registration-client-id>",
+    "SENTINEL_WORKSPACE_ID": "<log-analytics-workspace-id>"
+  },
+  "secrets": {
+    "OIDC_CLIENT_SECRET": "oidc-client-secret",
+    "AZ_CLIENT_SECRET": "az-client-secret"
+  }
+}

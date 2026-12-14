@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import ROOT, ConfigError, load_settings
+from .redact import redact
 
 
 def _settings(args, **over):
@@ -98,10 +99,10 @@ def cmd_run(args) -> int:
 
 def cmd_report(args) -> int:
     from .reporting import write_reports
-    from .store import Store
+    from .store import open_store
     from .web import slug
     s = _settings(args)
-    store = Store(s.sqlite_path)
+    store = open_store(s)
     orgs = [o for o in store.list_orgs() if not args.org or slug(o) == args.org]
     if not orgs:
         print("No results in store. Run `python -m lodestar run` first.", file=sys.stderr)
@@ -115,10 +116,10 @@ def cmd_report(args) -> int:
 
 def cmd_export(args) -> int:
     from .dashboard import build_payload
-    from .store import Store
+    from .store import open_store
     from .web import render_dashboard
     s = _settings(args)
-    store = Store(s.sqlite_path)
+    store = open_store(s)
     payloads = [build_payload(store.latest_result(o)) for o in store.list_orgs()]
     payloads.sort(key=lambda p: (p["vertical_id"] != "banking", p["org"]))
     out = Path(args.out)
@@ -133,9 +134,9 @@ def cmd_demo(args) -> int:
     from .demo.generator import ORGS, generate
     from .orchestrator import Orchestrator
     from .reporting import write_reports
-    from .store import Store
+    from .store import open_store
     base = load_settings(getattr(args, "config", None), overrides={"mode": "demo"})
-    store = Store(base.sqlite_path)
+    store = open_store(base)
     as_of = datetime.fromisoformat(args.as_of).replace(tzinfo=timezone.utc) if args.as_of else None
     print("LODESTAR demo - generating fictional organisations for 8 industries")
     for v in ORGS:
@@ -159,7 +160,13 @@ def cmd_serve(args) -> int:
     import uvicorn
     if args.config:
         os.environ["LODESTAR_CONFIG"] = args.config
-    uvicorn.run("lodestar.api.app:app", host=args.host, port=args.port, log_level="info")
+    # Behind a cloud load balancer (Azure Container Apps ingress, AWS ALB) the client address and scheme come
+    # from X-Forwarded-*; trust them only from the proxy. keep-alive outlives the balancer's 60 s idle timeout
+    # so it never reuses a connection the app already closed (intermittent 502s).
+    trusted = args.forwarded_allow_ips or os.environ.get("LODESTAR_TRUSTED_PROXIES") or "127.0.0.1"
+    uvicorn.run("lodestar.api.app:app", host=args.host, port=args.port, log_level="info",
+                proxy_headers=True, forwarded_allow_ips=trusted,
+                timeout_keep_alive=int(os.environ.get("LODESTAR_KEEPALIVE_SECONDS", "75")))
     return 0
 
 
@@ -173,10 +180,10 @@ def cmd_schedule(args) -> int:
 
     from .orchestrator import Orchestrator
     from .reporting import write_reports
-    from .store import LockBusy, Store
+    from .store import LockBusy, open_store
     tenants = _tenants(args)
     base = tenants[0]
-    store = Store(base.sqlite_path, keep_runs=int((base.raw.get("storage") or {}).get("keep_runs", 5)))
+    store = open_store(base)
     last_report_day: dict[str, object] = {}
     last_brief_day: dict[str, object] = {}
     last_maint = None
@@ -233,19 +240,19 @@ def cmd_schedule(args) -> int:
                 print(f"[{datetime.now().isoformat(timespec='seconds')}] {s.org_key}: run in progress elsewhere - skipped",
                       flush=True)
             except Exception as exc:  # keep the scheduler alive; failures are visible in logs, audit and /metrics
-                print(f"[{datetime.now().isoformat(timespec='seconds')}] {s.org_key}: run FAILED: {exc}", file=sys.stderr, flush=True)
+                print(f"[{datetime.now().isoformat(timespec='seconds')}] {s.org_key}: run FAILED: {redact(exc)}", file=sys.stderr, flush=True)
         if last_maint != datetime.now().date():
             try:
                 ops = base.raw.get("ops") or {}
                 pruned = store.prune(**{k: v for k, v in (ops.get("retention") or {}).items()})
                 print(f"  maintenance: pruned {pruned}", flush=True)
-                if ops.get("backup_dir"):
+                if ops.get("backup_dir") and not store.pg:      # PostgreSQL: the database service backs up
                     dest = base.path(ops["backup_dir"]) / f"lodestar-{datetime.now():%Y%m%d}.db"
                     store.backup(dest)
                     _rotate_backups(dest.parent, int(ops.get("backup_keep", 14)))
                     print(f"  maintenance: backup {dest}", flush=True)
             except Exception as exc:
-                print(f"  maintenance FAILED: {exc}", file=sys.stderr, flush=True)
+                print(f"  maintenance FAILED: {redact(exc)}", file=sys.stderr, flush=True)
             last_maint = datetime.now().date()
         if args.once:
             return 0
@@ -260,10 +267,15 @@ def _rotate_backups(folder: Path, keep: int) -> None:
 
 def cmd_backup(args) -> int:
     """Consistent online backup of the store (safe while the API and scheduler run)."""
-    from .store import Store
+    from .store import open_store
     s = _settings(args)
     dest = Path(args.out) if args.out else s.path("data/backups") / f"lodestar-{datetime.now():%Y%m%d-%H%M%S}.db"
-    out = Store(s.sqlite_path).backup(dest)
+    store = open_store(s)
+    if store.pg:
+        print("PostgreSQL store: use the database service's backups (Azure Database for PostgreSQL / Amazon RDS "
+              "automated backups and point-in-time restore) or pg_dump.", file=sys.stderr)
+        return 2
+    out = store.backup(dest)
     print(f"backup written: {out} ({out.stat().st_size // 1024} KB). Restore: stop LODESTAR, copy it over "
           f"{s.sqlite_path}, start LODESTAR.")
     return 0
@@ -271,9 +283,9 @@ def cmd_backup(args) -> int:
 
 def _latest(s, org_slug=None):
     from .decisions import overlay
-    from .store import Store
+    from .store import open_store
     from .web import slug
-    store = Store(s.sqlite_path)
+    store = open_store(s)
     orgs = [o for o in store.list_orgs() if not org_slug or slug(o) == org_slug]
     if not orgs:
         raise SystemExit("No results in store. Run `python -m lodestar run` (or `demo`) first.")
@@ -291,7 +303,7 @@ def cmd_chat(args) -> int:
 
     def show(text):
         rep = eng.handle(text, args.role, rec)
-        print("\n" + rep.markdown().replace("**", "") + "\n")
+        print("\n" + rep.plain() + "\n")
     if args.text:
         show(" ".join(args.text))
         return 0
@@ -313,7 +325,7 @@ def cmd_notify(args) -> int:
     cfg = s.chatops or {}
     if args.channel == "stdout" or not notifier.channels(cfg):
         from .chatops import ChatEngine
-        print(ChatEngine(res, cfg.get("dashboard_url")).brief().markdown().replace("**", ""))
+        print(ChatEngine(res, cfg.get("dashboard_url")).brief().plain())
         if args.channel != "stdout":
             print("\n(no chat channel enabled in config - printed instead)")
         return 0
@@ -399,9 +411,9 @@ def cmd_test_connector(args) -> int:
         print(f"Connector '{domain.value}' is not enabled in {s.raw.get('_path', 'config')}. Add it under connectors:.", file=sys.stderr)
         return 2
     dataset = load_dataset(s.demo_dataset) if s.mode == "demo" else None
-    from .store import Store
+    from .store import open_store
     ctx = AgentContext(settings=s, vertical=load_vertical(dataset.get("vertical") if dataset else s.vertical),
-                       now=datetime.now(timezone.utc), dataset=dataset, store=Store(s.sqlite_path), dry_run=True, force=True)
+                       now=datetime.now(timezone.utc), dataset=dataset, store=open_store(s), dry_run=True, force=True)
     st = PipelineState()
     for agent in (AssetContextAgent(), agents[0], DataQualityAgent()):
         st = agent(ctx, st)
@@ -481,12 +493,12 @@ def cmd_mcp(args) -> int:
     from .api.auth import Principal
     from .config import load_tenants
     from .mcp_server import Hub, run_stdio
-    from .store import Store
+    from .store import open_store
     base = _settings(args)
     tenants = {t.org_key: t for t in load_tenants(getattr(args, "config", None))} or {base.org_key: base}
     p = Principal(actor=f"mcp-stdio:{os.environ.get('USERNAME') or os.environ.get('USER') or 'local'}", role=args.role,
                   orgs={args.org} if args.org else {"*"}, via="stdio")
-    store = Store(base.sqlite_path)
+    store = open_store(base)
     run_stdio(Hub(lambda: store, lambda key: tenants.get(key, base), default_principal=p))
     return 0
 
@@ -607,6 +619,9 @@ def main(argv=None) -> int:
     e.set_defaults(fn=cmd_export, phase=None, dataset=None)
     dm = sub.add_parser("demo"); dm.add_argument("--out"); dm.add_argument("--as-of"); dm.set_defaults(fn=cmd_demo)
     sv = sub.add_parser("serve"); sv.add_argument("--host", default="127.0.0.1"); sv.add_argument("--port", type=int, default=8080)
+    sv.add_argument("--forwarded-allow-ips", default=None,
+                    help="addresses of the reverse proxy / load balancer whose X-Forwarded-* headers are trusted "
+                         "(env LODESTAR_TRUSTED_PROXIES; '*' only when the container is reachable through it alone)")
     sv.set_defaults(fn=cmd_serve)
     ch = sub.add_parser("chat"); ch.add_argument("text", nargs="*"); ch.add_argument("--org")
     ch.add_argument("--role", default="ciso", choices=["exec", "analyst", "ciso"]); ch.set_defaults(fn=cmd_chat, phase=None, dataset=None)

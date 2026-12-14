@@ -82,7 +82,11 @@ def quality_checks(info: dict[str, Any], findings: list, assets: dict, exp: dict
         hint = next((w for w in warnings if "no " in w.lower()), "the source returned nothing")
         return [Check("fetch", "warn", f"connected but no data: {hint}")]
     n = int(info.get("items") or 0)
-    out.append(Check("fetch", "pass", f"{n} item(s), {info.get('mode')} sync"))
+    if status in ("partial", "volume_drop"):
+        why = "pull was cut short" if status == "partial" else "far fewer items than are open"
+        out.append(Check("fetch", "warn", f"{n} item(s), {why}: nothing resolved from this pull"))
+    else:
+        out.append(Check("fetch", "pass", f"{n} item(s), {info.get('mode')} sync"))
 
     lo, hi = int(exp.get("min_items") or 0), exp.get("max_items")
     if lo and n < lo:
@@ -166,7 +170,7 @@ def classify(info: dict[str, Any], st: dict[str, Any], checks: list[Check], hist
         return "stale", f"no successful fetch for {age:.0f}h (expected within {limit:.0f}h)"
     silence = exp.get("max_silence_hours")
     quiet_since = st.get("last_items_at")
-    if silence and status in ("ok", "no_data") and not info.get("items") and quiet_since:
+    if silence and status in ("ok", "no_data", "partial", "volume_drop") and not info.get("items") and quiet_since:
         quiet = (now - _aware(quiet_since)).total_seconds() / 3600
         if quiet > float(silence):
             return "stale", f"no items for {quiet:.0f}h although fetches succeed (max_silence_hours {float(silence):g})"
@@ -195,14 +199,14 @@ def sanity_check(settings, domain: str | None = None, full: bool = False, store=
     from .agents.connectors import build_connector_agents
     from .agents.core import AssetContextAgent, DataQualityAgent
     from .orchestrator import load_dataset
-    from .store import Store
+    from .store import open_store
     from .verticals import load_vertical
     agents = [a for a in build_connector_agents(settings, 4) if domain in (None, a.spec.domain.value)]
     dataset = load_dataset(settings.demo_dataset) if settings.mode == "demo" else None
     if dataset:
         settings.org_name = dataset.get("org_name", settings.org_name)
     now = datetime.now(timezone.utc)
-    store = store or Store(settings.sqlite_path)
+    store = store or open_store(settings)
     ctx = AgentContext(settings=settings, vertical=load_vertical(dataset.get("vertical") if dataset else settings.vertical),
                        now=now, dataset=dataset, store=store, dry_run=True, force=True, ignore_cursor=full)
     st = PipelineState()

@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 from ....models import ControlHealth, Domain
+from ....redact import redact
 from .base import Adapter, AdapterResult, http_client, request_with_retry
 from .intel_common import advisory_finding, norm_product, parse_dt, severity_from_cvss
 
@@ -68,7 +69,7 @@ class CsafAdapter(Adapter):
                     try:
                         docs.append(request_with_retry(c, "GET", u).json())
                     except Exception as exc:
-                        warnings.append(f"{u}: {exc}")
+                        warnings.append(redact(f"{u}: {exc}"))
         findings = [parse_csaf(d, self.product or "CSAF advisories") for d in docs if "document" in d]
         return AdapterResult(findings=findings, warnings=warnings, health=ControlHealth(
             domain=Domain.THREAT_INTEL, product=self.product or "CSAF advisories", coverage_pct=100.0 if docs else 0.0,

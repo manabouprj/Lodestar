@@ -40,6 +40,7 @@ def _mrkdwn(text: str) -> str:
 
 
 def blocks(reply: ChatReply) -> list[dict[str, Any]]:
+    reply = reply.rendered("slack")
     out: list[dict[str, Any]] = [{"type": "header", "text": {"type": "plain_text", "text": reply.title[:150]}}]
     chunk: list[str] = []
     for line in reply.lines + [""]:
@@ -64,12 +65,12 @@ def blocks(reply: ChatReply) -> list[dict[str, Any]]:
 
 
 def message(reply: ChatReply, response_type: str = "ephemeral") -> dict[str, Any]:
-    return {"response_type": response_type, "text": reply.title, "blocks": blocks(reply)}
+    return {"response_type": response_type, "text": reply.rendered("plain").title, "blocks": blocks(reply)}
 
 
 def post(reply: ChatReply, cfg: dict[str, Any], channel: str | None = None) -> dict[str, Any]:
     import httpx
-    payload = {"text": reply.title, "blocks": blocks(reply)}
+    payload = {"text": reply.rendered("plain").title, "blocks": blocks(reply)}
     if cfg.get("bot_token"):
         payload["channel"] = channel or cfg.get("channel")
         r = httpx.post("https://slack.com/api/chat.postMessage", json=payload, timeout=20, trust_env=True,
@@ -87,4 +88,4 @@ def post(reply: ChatReply, cfg: dict[str, Any], channel: str | None = None) -> d
 
 
 def role_for(user_id: str, cfg: dict[str, Any]) -> str:
-    return (cfg.get("user_roles") or {}).get(user_id, "exec")
+    return (cfg.get("user_roles") or {}).get(user_id, cfg.get("default_role", "exec"))

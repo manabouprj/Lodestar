@@ -31,6 +31,39 @@ from ..models import Domain, Horizon, PipelineResult, Status, safe_title
 from ..verticals import load_vertical
 
 ACTIVE = (Status.OPEN, Status.IN_PROGRESS)
+
+# Text from connectors (titles, entities, products, narratives) is attacker-influenced: an advisory titled
+# "<!channel> [click](https://evil)" must not ping a channel or render a link. Engine output marks such
+# values with u(); each channel renders them inert with render() (Slack mrkdwn, Teams/markdown, plain).
+_U0, _U1 = "\x02", "\x03"
+_MD_SPECIAL = "*_~`[]()<>#|\\"
+_ZWSP = "\u200b"
+
+
+def u(value: Any) -> str:
+    return _U0 + str(value).replace(_U0, "").replace(_U1, "") + _U1
+
+
+def render(text: str, channel: str = "md") -> str:
+    """channel: slack (mrkdwn), md (Teams / dashboard markdown) or plain (CLI, notification fallbacks)."""
+    out, i = [], 0
+    while True:
+        a = text.find(_U0, i)
+        if a < 0:
+            out.append(text[i:])
+            break
+        b = text.find(_U1, a + 1)
+        b = len(text) if b < 0 else b
+        out.append(text[i:a])
+        val = text[a + 1:b]
+        if channel == "slack":
+            val = val.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            val = "".join(_ZWSP + ch if ch in "*_~`" else ch for ch in val)
+        elif channel == "md":
+            val = "".join(_ZWSP + ch if ch in _MD_SPECIAL else ch for ch in val)
+        out.append(val)
+        i = b + 1
+    return "".join(out)
 URGENCY_LABEL = {"now": "NOW", "today": "Today", "this_week": "This week"}
 
 
@@ -49,9 +82,19 @@ class ChatReply:
     link: str | None = None
     intent: str = "help"
 
+    def rendered(self, channel: str = "md") -> "ChatReply":
+        """A copy safe to show in `channel` (see render())."""
+        return ChatReply(render(self.title, "plain" if channel == "slack" else channel),
+                         [render(x, channel) for x in self.lines], self.buttons, self.link, self.intent)
+
     def markdown(self) -> str:
-        body = "\n".join(self.lines)
-        return f"**{self.title}**\n{body}" + (f"\n\nOpen dashboard: {self.link}" if self.link else "")
+        r = self.rendered("md")
+        body = "\n".join(r.lines)
+        return f"**{r.title}**\n{body}" + (f"\n\nOpen dashboard: {self.link}" if self.link else "")
+
+    def plain(self) -> str:
+        r = self.rendered("plain")
+        return f"{r.title}\n" + "\n".join(r.lines).replace("**", "") + (f"\n\nOpen dashboard: {self.link}" if self.link else "")
 
 
 def _due(d: dict) -> str:
@@ -65,7 +108,7 @@ def _decision_line(d: dict, idx: int | None = None) -> str:
     lead = f"{idx}. " if idx else "• "
     who = " / ".join(d["deciders"][:2])
     reg = " · regulatory" if d.get("regulatory") else ""
-    return f"{lead}**{d['title']}** ({URGENCY_LABEL[d['urgency']]}, {_due(d)}{reg})\n   decides: {who} · `{d['decision_id']}`"
+    return f"{lead}**{u(d['title'])}** ({URGENCY_LABEL[d['urgency']]}, {_due(d)}{reg})\n   decides: {who} · `{d['decision_id']}`"
 
 
 def _finding_line(f) -> str:
@@ -76,7 +119,7 @@ def _finding_line(f) -> str:
         tags.append("attack path")
     t = f" [{', '.join(tags)}]" if tags else ""
     tlp = f" TLP:{f.tlp.upper()}" if f.tlp and f.tlp not in ("clear", "red") else ""
-    return f"• {round(f.score)} · **{safe_title(f)}**{t}{tlp} · {SPECS[f.domain].title} · {f.owner_team}"
+    return f"• {round(f.score)} · **{u(safe_title(f))}**{t}{tlp} · {SPECS[f.domain].title} · {u(f.owner_team)}"
 
 
 class ChatEngine:
@@ -160,41 +203,41 @@ class ChatEngine:
         ql = q.lower()
         d = next((d for d in self.r.decisions if d["decision_id"].lower() == ql), None)
         if d:
-            lines = [d["why_now"], f"Decides: {', '.join(d['deciders'])} · {_due(d)}",
+            lines = [u(d["why_now"]), f"Decides: {', '.join(d['deciders'])} · {_due(d)}",
                      "Agents prepared: " + "; ".join(d["prepared"]),
                      "Agents will not: " + "; ".join(d["will_not"]),
                      f"If nobody decides: {d['if_no_decision']}"]
-            return ChatReply(d["title"], lines, [Button(o[:75], d["decision_id"], o) for o in d["options"][:3]], self.url, "why")
+            return ChatReply(u(d["title"]), lines, [Button(o[:75], d["decision_id"], o) for o in d["options"][:3]], self.url, "why")
         f = next((f for f in self.active if f.finding_id.lower() == ql), None) or \
-            next((f for f in sorted(self.active, key=lambda x: -x.score) if ql in f.title.lower()), None)
+            next((f for f in sorted(self.active, key=lambda x: -x.score) if ql in safe_title(f).lower()), None)
         if not f:
-            return ChatReply("Nothing found", [f"No open finding or decision matches '{q}'."], intent="why")
-        lines = [f"Score **{f.score:.0f}** → {f.horizon.value if f.horizon else 'n/a'} · {SPECS[f.domain].title} · owner {f.owner_team}"]
-        lines += [f"• {w}" for w in f.why]
+            return ChatReply("Nothing found", [f"No open finding or decision matches '{u(q)}'."], intent="why")
+        lines = [f"Score **{f.score:.0f}** → {f.horizon.value if f.horizon else 'n/a'} · {SPECS[f.domain].title} · owner {u(f.owner_team)}"]
+        lines += [f"• {u(w)}" for w in f.why]
         if f.remediation:
-            lines.append(f"Fix: {f.remediation}")
-        return ChatReply(f.title, lines, link=self.url, intent="why")
+            lines.append(f"Fix: {u(f.remediation)}")
+        return ChatReply(u(safe_title(f)), lines, link=self.url, intent="why")
 
     def team(self, name: str) -> ChatReply:
         teams = sorted({f.owner_team for f in self.active if f.owner_team})
         match = next((t for t in teams if t.lower() == name.lower()), None) or \
             next((t for t in teams if name.lower() in t.lower()), None)
         if not match:
-            return ChatReply("Unknown team", ["Teams: " + ", ".join(teams)], intent="team")
+            return ChatReply("Unknown team", ["Teams: " + ", ".join(u(t) for t in teams)], intent="team")
         items = [f for f in self.active if f.owner_team == match and f.horizon in (Horizon.TODAY, Horizon.THIS_WEEK)]
         lines = [f"{sum(1 for f in items if f.horizon == Horizon.TODAY)} today · "
                  f"{sum(1 for f in items if f.horizon == Horizon.THIS_WEEK)} this week"]
         lines += [_finding_line(f) for f in items[:8]]
-        return ChatReply(f"Queue: {match}", lines, link=self.url, intent="team")
+        return ChatReply(f"Queue: {u(match)}", lines, link=self.url, intent="team")
 
     def paths(self) -> ChatReply:
-        lines = [f"• **{c.title}** - {c.entity} (score {c.score:.0f}; {', '.join(x.value for x in c.domains)})\n   {c.recommended_action}"
+        lines = [f"• **{u(c.title)}** - {u(c.entity)} (score {c.score:.0f}; {', '.join(x.value for x in c.domains)})\n   {u(c.recommended_action)}"
                  for c in self.r.correlations[:6]]
         return ChatReply(f"{len(self.r.correlations)} attack paths open", lines or ["None open."], link=self.url, intent="paths")
 
     def controls(self) -> ChatReply:
         weak = [c for c in sorted(self.r.controls, key=lambda c: c.effectiveness) if c.status != "healthy"]
-        lines = [f"• **{SPECS[c.domain].title}** ({c.product}) - {c.status}, effectiveness {c.effectiveness:.0f}, "
+        lines = [f"• **{SPECS[c.domain].title}** ({u(c.product)}) - {c.status}, effectiveness {c.effectiveness:.0f}, "
                  f"coverage {c.coverage_pct:.0f}%, data {c.data_freshness_hours:.0f}h old" for c in weak]
         return ChatReply(f"{len(weak)} controls need attention", lines or ["All integrated controls healthy."], link=self.url, intent="controls")
 
@@ -209,7 +252,7 @@ class ChatEngine:
         fpaths = [c for c in self.r.correlations if Domain.FRAUD in c.domains]
         if fpaths:
             lines.append("**Cyber-enabled fraud paths:**")
-            lines += [f"• {c.title} - {c.entity}" for c in fpaths]
+            lines += [f"• {u(c.title)} - {u(c.entity)}" for c in fpaths]
         fd = [d for d in self.pending if d["type"] in ("fraud_response", "str_filing")]
         if fd:
             lines += ["", "**Fraud decisions waiting:**"] + [_decision_line(d) for d in fd]
@@ -241,12 +284,12 @@ class ChatEngine:
                 items.append(f)
         lines = [f"{st.get('advisories_ingested', 0)} advisories / indicators ingested · **{st.get('advisories_relevant', 0)} relevant to us** · "
                  f"{st.get('ioc_sightings', 0)} indicator sighting(s) in our telemetry", ""]
-        lines += [_finding_line(f) + (f" · {f.source}" if f.source else "") +
+        lines += [_finding_line(f) + (f" · {u(f.source)}" if f.source else "") +
                   (f" · {seen[f.evidence.get('advisory_id') or f.title]} of our assets" if seen[f.evidence.get("advisory_id") or f.title] > 1 else "")
                   for f in items[:6]]
         paths = [c for c in self.r.correlations if Domain.THREAT_INTEL in c.domains]
         if paths:
-            lines += ["", "**Intel-driven attack paths:**"] + [f"• {c.title} - {c.entity}" for c in paths[:4]]
+            lines += ["", "**Intel-driven attack paths:**"] + [f"• {u(c.title)} - {u(c.entity)}" for c in paths[:4]]
         return ChatReply("Threat intelligence & advisories", lines, link=self.url, intent="intel")
 
     def kris(self) -> ChatReply:
@@ -267,7 +310,7 @@ class ChatEngine:
     def search(self, q: str) -> ChatReply:
         words = [w for w in re.findall(r"[a-z0-9]{3,}", q.lower()) if w not in {"the", "what", "show", "about", "with", "and", "for"}]
         hits = [f for f in self.active if f.horizon in (Horizon.TODAY, Horizon.THIS_WEEK)
-                and any(w in (f.title + " " + (f.owner_team or "") + " " + f.domain.value).lower() for w in words)]
+                and any(w in (safe_title(f) + " " + (f.owner_team or "") + " " + f.domain.value).lower() for w in words)]
         if not hits:
             return self.help()
         return ChatReply(f"{len(hits)} prioritised items match", [_finding_line(f) for f in hits[:8]], link=self.url, intent="search")
@@ -288,11 +331,11 @@ class ChatEngine:
         try:
             out = recorder(d["decision_id"], choice, role)
         except Exception as exc:  # DecisionError carries a user-safe message
-            return ChatReply("Decision not recorded", [str(exc)], intent="verdict")
+            return ChatReply("Decision not recorded", [u(exc)], intent="verdict")
         lines = [f"Recorded **{out['choice']}** ({out['status']}) by role {out['role']}.",
                  "The linked action is released to the ticketing queue." if out.get("itsm") else
                  "No system change is made by LODESTAR; the owning team executes."]
-        return ChatReply(d["title"], lines, link=self.url, intent="verdict")
+        return ChatReply(u(d["title"]), lines, link=self.url, intent="verdict")
 
     def _date(self) -> str:
         g = self.r.generated_at
@@ -307,7 +350,7 @@ def precomputed(result: PipelineResult, dashboard_url: str | None = None) -> lis
     eng = ChatEngine(result, dashboard_url)
     out = []
     for q in SUGGESTED:
-        rep = eng.handle(q)
+        rep = eng.handle(q).rendered("md")
         if rep.intent == "fraud" and rep.title.startswith("Fraud management not"):
             continue
         out.append({"q": q, "title": rep.title, "lines": rep.lines,

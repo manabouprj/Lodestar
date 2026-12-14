@@ -1,6 +1,5 @@
 """Ingestion operations: cadence, sanity test, continuous validation (monitor, alerts, metrics), store fixes."""
 import json
-import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -148,7 +147,7 @@ def test_silent_source_goes_stale(tmp_path, feed):
     s = _cfg(tmp_path, expect={"max_silence_hours": 12})
     store = Store(s.sqlite_path)
     Orchestrator(s, store=store).run()
-    with sqlite3.connect(s.sqlite_path) as c:                            # last items arrived 3 days ago
+    with store._conn() as c:                                              # last items arrived 3 days ago
         c.execute("UPDATE source_runs SET at=?", ((datetime.now(timezone.utc) - timedelta(days=3)).isoformat(),))
     feed["rows"] = []                                                    # API answers 200, log forwarding broke
     r = Orchestrator(s, store=store).run()
@@ -171,7 +170,7 @@ def test_export_job_stopped_goes_stale(tmp_path):
     s = load_settings(tmp_path / "c.yaml")
     store = Store(s.sqlite_path)
     Orchestrator(s, store=store).run()
-    with sqlite3.connect(s.sqlite_path) as c:
+    with store._conn() as c:
         c.execute("UPDATE connector_state SET last_success=?", ((datetime.now(timezone.utc) - timedelta(days=3)).isoformat(),))
     (drop / "x.csv").unlink()                                             # export job stopped writing files
     r = Orchestrator(s, store=store).run()

@@ -32,7 +32,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .base import Adapter, AdapterResult, http_client, request_with_retry
-from .file_drop import parse_dt
 from .siem import flatten, newest, siem_result
 
 DONE, FAILED = "COMPLETED", ("CANCELED", "ERROR")
@@ -94,7 +93,7 @@ class QRadarAdapter(Adapter):
         self.require("base_url", "token")
         mode = self.settings.get("mode", "aql")
         lookback = int(self.settings.get("lookback_days", 7))
-        since = parse_dt(self.cursor) if self.cursor else datetime.now(timezone.utc) - timedelta(days=lookback)
+        since = self.since_cursor() if self.cursor else datetime.now(timezone.utc) - timedelta(days=lookback)
         with http_client(180, verify=self.settings.get("ca_bundle") or True) as c:
             if mode == "offenses":
                 rows = self.offenses(c)

@@ -2,7 +2,7 @@
 
 Two engines:
   * deterministic templates (default, no external calls, always available)
-  * LLM (Anthropic Messages API) when llm.provider=anthropic and ANTHROPIC_API_KEY is set
+  * Claude when llm.provider is anthropic, foundry (Azure) or bedrock (AWS) - see lodestar/llm.py
 
 Guardrails for the LLM path:
   1. only aggregated facts are sent (no raw findings, hostnames or user IDs)
@@ -13,9 +13,13 @@ Guardrails for the LLM path:
 from __future__ import annotations
 
 import json
-import os
+import logging
 import re
 from typing import Any
+
+from ...redact import redact
+
+log = logging.getLogger("lodestar.narrative")
 
 NUM_RE = re.compile(r"(?<![A-Za-z])\d+(?:\.\d+)?")
 
@@ -78,24 +82,27 @@ def template_summary(facts: dict, audience: str) -> str:
 
 
 def llm_summary(facts: dict, audience: str, llm_cfg: dict) -> str | None:
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if llm_cfg.get("provider") != "anthropic" or not key:
-        return None
-    import httpx
+    """Claude via the Anthropic API, Microsoft Foundry or Amazon Bedrock (see lodestar/llm.py).
+    Any failure, refusal or ungrounded number returns None and the caller uses the template."""
+    from ...llm import LLMUnavailable, complete
     system = ("You are a CISO's chief of staff. Write a concise executive summary (max 150 words) for a "
               f"{audience} security report for business leaders. Use ONLY the facts provided in JSON. Do not "
               "invent numbers, names or events. Plain business English, no jargon, no markdown headings.")
-    body = {"model": llm_cfg.get("model", "claude-sonnet-4-5"), "max_tokens": int(llm_cfg.get("max_tokens", 400)),
-            "system": system, "messages": [{"role": "user", "content": json.dumps(facts, default=str)}]}
     try:
-        r = httpx.post("https://api.anthropic.com/v1/messages", json=body, timeout=60, trust_env=True,
-                       headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
-        r.raise_for_status()
-        text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text").strip()
-    except Exception:
+        out = complete(system, json.dumps(facts, default=str), llm_cfg)
+    except LLMUnavailable as exc:
+        log.warning("narrative model not available, using templates: %s", exc)
         return None
-    ok, _ = numbers_grounded(text, facts)
-    return text[:2000] if ok and text else None
+    except Exception as exc:          # API outage, throttling, network: the report still goes out
+        log.warning("narrative model call failed, using templates: %s", redact(f"{type(exc).__name__}: {exc}"))
+        return None
+    if out is None or not out.text:
+        return None
+    ok, bad = numbers_grounded(out.text, facts)
+    if not ok:
+        log.info("narrative discarded: numbers not in the facts %s", bad[:5])
+        return None
+    return out.text[:2000]
 
 
 def summarise(facts: dict, audience: str, llm_cfg: dict | None = None) -> tuple[str, str]:

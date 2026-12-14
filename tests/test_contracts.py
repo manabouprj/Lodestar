@@ -102,7 +102,7 @@ def test_sentinel_query_maps_rows_and_advances_cursor(mock_http):
         body = json.loads(req.content)
         if "Heartbeat" in body["query"]:
             return httpx.Response(200, json=health)
-        assert "TimeGenerated > datetime(2026-09-29T00:00:00Z)" in body["query"]
+        assert "TimeGenerated > datetime(2026-09-28T23:55:00Z)" in body["query"]
         return httpx.Response(200, json=la)
 
     mock_http(handler)

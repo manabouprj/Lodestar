@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 from datetime import timedelta, timezone
 
-from ...models import Domain, FindingType, Horizon, Severity, Status
+from ...models import Domain, FindingType, Horizon, Severity, Status, safe_title
 from ..base import AgentContext, BaseAgent, PipelineState
 
 # rule_id -> decision playbook
@@ -182,7 +182,7 @@ class DecisionAgent(BaseAgent):
     def run(self, ctx: AgentContext, state: PipelineState) -> PipelineState:
         now = ctx.now if ctx.now.tzinfo else ctx.now.replace(tzinfo=timezone.utc)
         by_id = {f.finding_id: f for f in state.findings}
-        actions_by_entity = {a.get("entity"): a["action_id"] for a in state.actions}
+        action_ids = {a["action_id"] for a in state.actions}
         org = ctx.settings.org_name
         known = ctx.store.decision_state(org) if ctx.store else {}
         raised = {k: v["first_raised"] for k, v in known.items()}
@@ -209,8 +209,9 @@ class DecisionAgent(BaseAgent):
                 "hours_left": round(hours_left, 1), "urgency": _urgency(hours_left), "score": c.score,
                 "options": pb["options"], "prepared": pb["prepared"], "will_not": pb["will_not"],
                 "if_no_decision": pb["if_none"], "regulatory": bool(pb.get("regulatory")),
-                "evidence": [{"id": m.finding_id, "title": m.title, "domain": m.domain.value} for m in members[:5]],
-                "action_id": actions_by_entity.get(c.entity), "status": "pending",
+                "evidence": [{"id": m.finding_id, "title": safe_title(m), "domain": m.domain.value} for m in members[:5]],
+                "action_id": ("ACT-" + c.correlation_id[4:]) if ("ACT-" + c.correlation_id[4:]) in action_ids else None,
+                "status": "pending",
             })
 
         # 2. controls that have stopped working on mandatory domains
@@ -252,7 +253,7 @@ class DecisionAgent(BaseAgent):
                 "will_not": ["Accept risk or close findings on anyone's behalf"],
                 "if_no_decision": "Findings remain in breach of policy with no accountable owner.",
                 "regulatory": False,
-                "evidence": [{"id": f.finding_id, "title": f.title, "domain": f.domain.value} for f in stale_crit[:5]],
+                "evidence": [{"id": f.finding_id, "title": safe_title(f), "domain": f.domain.value} for f in stale_crit[:5]],
                 "action_id": None, "status": "pending",
             })
 
@@ -264,7 +265,7 @@ class DecisionAgent(BaseAgent):
                 hours_left = (due - now).total_seconds() / 3600
                 out.append({
                     "decision_id": did, "type": "str_filing", "source": "FraudSentinelAgent",
-                    "title": f"Decide on suspicious transaction report: {f.title}",
+                    "title": f"Decide on suspicious transaction report: {safe_title(f)}",
                     "why_now": "Mule activity is a reportable suspicion in most jurisdictions; the MLRO decides on filing and "
                                "account freezes. Cyber evidence is attached to the case.",
                     "deciders": ["MLRO", "Head of Fraud"], "deadline_hours": 24, "due_at": due.isoformat(),
@@ -274,7 +275,7 @@ class DecisionAgent(BaseAgent):
                     "prepared": ["Linked accounts and device fingerprints", "Transaction flow summary", "Draft STR narrative"],
                     "will_not": ["Freeze accounts", "File any regulatory report", "Contact account holders (tipping-off risk)"],
                     "if_no_decision": "Reporting obligations may be missed and funds dispersed.",
-                    "regulatory": True, "evidence": [{"id": f.finding_id, "title": f.title, "domain": "fraud"}],
+                    "regulatory": True, "evidence": [{"id": f.finding_id, "title": safe_title(f), "domain": "fraud"}],
                     "action_id": None, "status": "pending", "signal_age_hours":
                         round((now - (f.first_seen if f.first_seen.tzinfo else f.first_seen.replace(tzinfo=timezone.utc))).total_seconds() / 3600, 1),
                 })
@@ -299,7 +300,7 @@ class DecisionAgent(BaseAgent):
                 "will_not": ["Award bounties or change report severity", "Close, disclose or reply to reports"],
                 "if_no_decision": "Response targets are missed and the programme's reputation with researchers suffers.",
                 "regulatory": False,
-                "evidence": [{"id": f.finding_id, "title": f.title, "domain": "bug_bounty"} for f in (pending + late)[:5]],
+                "evidence": [{"id": f.finding_id, "title": safe_title(f), "domain": "bug_bounty"} for f in (pending + late)[:5]],
                 "action_id": None, "status": "pending", "signal_age_hours": 0.0,
             })
 
@@ -336,7 +337,7 @@ class DecisionAgent(BaseAgent):
             due = now + timedelta(hours=2)
             out.append({
                 "decision_id": _id("inc", f.finding_id), "type": "incident_declaration", "source": f.domain.value,
-                "title": f"Confirm true positive and declare incident: {f.title} on "
+                "title": f"Confirm true positive and declare incident: {safe_title(f)} on "
                          f"{state.assets[f.asset_id].name if f.asset_id in state.assets else (f.asset_id or f.user_id)}",
                 "why_now": "High-severity live detection on a business-relevant asset with no analyst verdict yet.",
                 "deciders": ["SOC lead"], "deadline_hours": 2, "due_at": due.isoformat(), "hours_left": 2.0,
@@ -345,7 +346,7 @@ class DecisionAgent(BaseAgent):
                 "prepared": ["Alert evidence and asset context", "Related signals across controls"],
                 "will_not": ["Declare incidents or trigger the IR plan"],
                 "if_no_decision": "A possible intrusion runs without an incident commander.",
-                "regulatory": False, "evidence": [{"id": f.finding_id, "title": f.title, "domain": f.domain.value}],
+                "regulatory": False, "evidence": [{"id": f.finding_id, "title": safe_title(f), "domain": f.domain.value}],
                 "action_id": None, "status": "pending",
             })
 

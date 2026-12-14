@@ -194,7 +194,10 @@ def render(result: PipelineResult, period: str, fmt: str = "html", llm_cfg: dict
         safe = {k: v for k, v in ctx.items() if k not in ("vertical", "specs", "controls", "weakest_controls",
                                                          "today", "week", "attack_paths")}
         safe["vertical"] = ctx["vertical"].name
-        safe["today"] = [f.model_dump(mode="json", include={"finding_id", "title", "score", "domain", "owner_team"}) for f in ctx["today"]]
+        safe["today"] = [{**f.model_dump(mode="json", include={"finding_id", "score", "domain", "owner_team"}),
+                          "title": safe_title(f)} for f in ctx["today"]]
+        safe.pop("intel_relevant", None)
+        safe.pop("safe_title", None)
         safe["attack_paths"] = [c.model_dump(mode="json") for c in ctx["attack_paths"]]
         safe["controls"] = [c.model_dump(mode="json") for c in ctx["controls"]]
         return json.dumps(safe, indent=2, default=str)

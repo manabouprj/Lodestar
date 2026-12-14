@@ -24,3 +24,4 @@ config/identities-*.csv
 config/*.yaml.*.bak
 backups/
 data/backups/
+deploy/azure/settings.json

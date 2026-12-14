@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lodestar-security"
-version = "2.3.0"
+version = "2.4.0"
 description = "LODESTAR - multi-agent security posture intelligence and prioritisation for CISOs"
 readme = "README.md"
 license = "Apache-2.0"
@@ -17,6 +17,14 @@ dependencies = ["fastapi>=0.110,<1.0", "uvicorn[standard]>=0.29", "pydantic>=2.6
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.5"]
+# PostgreSQL storage (Azure Database for PostgreSQL, Amazon RDS / Aurora) for multi-replica deployments
+postgres = ["psycopg[binary]>=3.2,<4", "psycopg-pool>=3.2,<4"]
+# Claude for report narratives: Anthropic API, Microsoft Foundry (Azure) or Amazon Bedrock (AWS)
+anthropic = ["anthropic>=2.20,<3"]
+foundry = ["anthropic>=2.20,<3", "azure-identity>=1.17"]
+bedrock = ["anthropic[bedrock]>=2.20,<3"]
+# everything a cloud container needs
+cloud = ["lodestar-security[postgres,foundry,bedrock]"]
 
 [project.scripts]
 lodestar = "lodestar.cli:main"

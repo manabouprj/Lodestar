@@ -65,9 +65,41 @@ def _attachments(msg) -> list[dict]:
     return out
 
 
+def _domain_ok(dom: str, want: str) -> bool:
+    dom, want = dom.lower().strip(".").strip(), want.lower().strip(".").strip()
+    return bool(dom) and bool(want) and (dom == want or dom.endswith("." + want))
+
+
 def classify(sender: str, rules: list[dict]) -> dict | None:
-    s = sender.lower()
-    return next((r for r in rules if r.get("match", "").lower() in s), None)
+    """A rule's `match` is a full address (exact) or a domain (that domain or its subdomains).
+    Substring matching would let "cert.example.attacker.net" pass as "cert.example"."""
+    s = sender.lower().strip()
+    dom = s.rpartition("@")[2]
+    for r in rules:
+        m = str(r.get("match", "")).lower().strip().lstrip("@")
+        if not m:
+            continue
+        if ("@" in m and s == m) or ("@" not in m and _domain_ok(dom, m)):
+            return r
+    return None
+
+
+_AUTH_RE = re.compile(r"\b(dkim|spf|dmarc)=(\w+)([^;]*)", re.I)
+
+
+def authenticated(auth_results: str, sender: str) -> bool:
+    """True only when a passing DKIM signature, DMARC result or SPF check is aligned with the sender's
+    domain. A bare "dkim=pass" from any signer (e.g. the attacker's own domain) is not enough."""
+    dom = sender.lower().rpartition("@")[2]
+    for method, result, props in _AUTH_RE.findall(auth_results or ""):
+        if result.lower() != "pass":
+            continue
+        keys = {"dkim": ("header.d", "header.i"), "dmarc": ("header.from",), "spf": ("smtp.mailfrom", "smtp.helo")}[method.lower()]
+        for k in keys:
+            m = re.search(re.escape(k) + r"\s*=\s*\"?([^\s;\"]+)", props, re.I)
+            if m and _domain_ok(m.group(1).rpartition("@")[2], dom):
+                return True
+    return False
 
 
 def parse_message(raw: bytes, rules: list[dict], require_auth: bool = True) -> tuple[list[Finding], str]:
@@ -82,8 +114,9 @@ def parse_message(raw: bytes, rules: list[dict], require_auth: bool = True) -> t
     except (TypeError, ValueError):
         when = datetime.now(timezone.utc)
     body = _text(msg)
-    auth = str(msg.get("Authentication-Results", "")).lower()
-    verified = ("dkim=pass" in auth or "spf=pass" in auth) if require_auth else True
+    # only the receiving server's own (topmost) Authentication-Results header is trusted
+    auth = str(msg.get_all("Authentication-Results", [""])[0])
+    verified = authenticated(auth, sender) if require_auth else True
     text = f"{subject}\n{body}"
     tlp = tlp_of(text)
     cvss = [float(x) for x in CVSS_RE.findall(text)]
@@ -134,7 +167,8 @@ class MailboxAdapter(Adapter):
             import imaplib
             self.require("imap_host", "imap_user", "imap_password")
             out = []
-            with imaplib.IMAP4_SSL(self.settings["imap_host"], int(self.settings.get("imap_port", 993))) as m:
+            with imaplib.IMAP4_SSL(self.settings["imap_host"], int(self.settings.get("imap_port", 993)),
+                                   timeout=float(self.settings.get("timeout_seconds", 60))) as m:
                 m.login(self.settings["imap_user"], self.settings["imap_password"])
                 m.select(self.settings.get("folder", "INBOX"), readonly=True)
                 _, ids = m.search(None, "SINCE", since.strftime("%d-%b-%Y"))
@@ -163,8 +197,15 @@ class MailboxAdapter(Adapter):
     def fetch(self, ctx) -> AdapterResult:
         rules = self.settings.get("senders") or []
         findings, counts = [], {"ok": 0, "ignored_sender": 0, "unverified": 0}
+        warnings: list[str] = []
         for raw in self._raw_messages(ctx):
-            fs, outcome = parse_message(raw, rules, bool(self.settings.get("require_dkim", True)))
+            try:
+                fs, outcome = parse_message(raw, rules, bool(self.settings.get("require_dkim", True)))
+            except Exception as exc:      # one malformed message must not drop the whole mailbox
+                counts["unparseable"] = counts.get("unparseable", 0) + 1
+                if len(warnings) < 5:
+                    warnings.append(f"skipped an unparseable message: {type(exc).__name__}")
+                continue
             counts[outcome] = counts.get(outcome, 0) + 1
             for f in fs:
                 if f.domain != self.domain:
@@ -175,4 +216,5 @@ class MailboxAdapter(Adapter):
             domain=self.domain, product=self.product or "Advisory mailbox", coverage_pct=100.0, data_freshness_hours=0.0,
             kpis={"emails_processed": counts["ok"], "emails_ignored": counts["ignored_sender"],
                   "unverified_senders": counts["unverified"]},
-            health_issues=[f"{counts['unverified']} message(s) failed DKIM/SPF"] if counts["unverified"] else []))
+            health_issues=[f"{counts['unverified']} message(s) failed DKIM/SPF"] if counts["unverified"] else []),
+            warnings=warnings)
