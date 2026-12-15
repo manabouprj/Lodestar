@@ -24,8 +24,10 @@ enforces the **restricted** Pod Security Standard.
 ## Before you start
 
 * A PostgreSQL 14 or later database the cluster can reach (Azure Database for PostgreSQL, RDS, Cloud SQL,
-  CloudNativePG, or your own). The application creates and migrates its own tables. Create a login that owns
-  only its database with [`deploy/sql/least-privilege.sql`](../deploy/sql/least-privilege.sql).
+  CloudNativePG, or your own), and its administrator login in a Secret (key `LODESTAR_DB_ADMIN_PASSWORD`,
+  `database.migrate.existingSecret`, with `database.migrate.adminUser`). A pre-install and pre-upgrade Job runs
+  `lodestar db-migrate` with it; the API and scheduler connect as `lodestar_app`, which can only read and
+  write the LODESTAR tables. Details: [PRODUCTION.md](PRODUCTION.md#database-logins-postgresql).
 * Object storage for file drops and reports (S3, Blob Storage, GCS, or an S3-compatible store such as MinIO or
   Ceph), or leave `objectStorage` empty if you use no `file_drop` connectors.
 * The image in a registry the cluster can pull from. Build and push it yourself, and pin the digest:

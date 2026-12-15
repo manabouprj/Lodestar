@@ -62,18 +62,18 @@ Re-running it is safe: it keeps the secrets that already have a value.
 
 1. **DNS.** Point `DOMAIN` at the `load_balancer_ip` output (an A record). The managed certificate becomes
    active once DNS resolves, which can take up to an hour.
-2. **Least-privilege database login.** Cloud SQL gives users created through its API (here `lodestar_app`) the
-   `cloudsqlsuperuser` role, which is more than LODESTAR needs. `lodestar_app` already owns the tables it
-   created, so take the role away once the first run has finished. From a host in the VPC (for example
-   Cloud Shell with the Cloud SQL Auth Proxy), as the `postgres` user:
+2. **Database logins.** Terraform creates `lodestar_admin` through the Cloud SQL API; its password is in a
+   secret only the `<name>-migrate` service account can read. `deploy.sh` runs the `<name>-db-migrate` job
+   before every rollout: it applies the schema and creates `lodestar_app` as a plain PostgreSQL role, so it is
+   not a member of `cloudsqlsuperuser` and can only read and write the LODESTAR tables. The API and pipeline
+   connect as `lodestar_app`. Details: [PRODUCTION.md](PRODUCTION.md#database-logins-postgresql).
 
-   ```sql
-   REVOKE cloudsqlsuperuser FROM lodestar_app;
-   ```
-
-   Then run the part of [`deploy/sql/least-privilege.sql`](../deploy/sql/least-privilege.sql) after
-   `-- grants` with `-v app_user=lodestar_app`. This step has not been run against Cloud SQL itself; check
-   with `\du lodestar_app` that the role is gone and that the next pipeline run still succeeds.
+   **Upgrading a 2.5 deployment** (where Terraform created `lodestar_app` and it owns the tables): Terraform now
+   forgets that user without deleting it. Cloud SQL's administrator is not a superuser, so `db-migrate` may not
+   be allowed to take `lodestar_app` over and will say so. In that case set `LODESTAR_DB_USER` in `extra_env`
+   to a new name (for example `lodestar_rw`) and run `deploy.sh` again; then, as `lodestar_app`, run
+   `REASSIGN OWNED BY lodestar_app TO lodestar_admin;` and remove the old user with
+   `gcloud sql users delete lodestar_app`. This upgrade has not been run against Cloud SQL itself.
 3. **SSO.** Add `https://<DOMAIN>/auth/callback` to your identity provider's app, then add the OIDC settings
    as below.
 4. **API keys** for scripts: `gcloud secrets versions access latest --secret <name>-lodestar-api-keys`.

@@ -1,7 +1,13 @@
 # Any other cluster (OpenShift, Rancher, k3s, bare metal): CloudNativePG or an existing PostgreSQL,
 # S3-compatible storage (MinIO, Ceph RGW, SeaweedFS), Secrets from External Secrets Operator / Vault.
 image: {repository: registry.internal/lodestar, digest: "sha256:<digest>"}
-database: {host: lodestar-db-rw.databases.svc, user: lodestar_app, sslmode: verify-full}
+database:
+  host: lodestar-db-rw.databases.svc
+  user: lodestar_app
+  sslmode: verify-full
+  migrate:                        # `lodestar db-migrate` before each install/upgrade, as the administrator
+    adminUser: postgres
+    existingSecret: lodestar-db-admin   # key LODESTAR_DB_ADMIN_PASSWORD; e.g. the CloudNativePG <cluster>-superuser password, copied under the key below
 objectStorage:
   dropUrl: s3://lodestar/drops
   reportsUrl: s3://lodestar/reports

@@ -99,10 +99,10 @@ next deployment.
 
 * Narrow `ALLOWED_CIDR` to your corporate egress / VPN. WAF is on by default; its blocked requests are in
   the WAF console's sampled requests and CloudWatch metrics.
-* **Least-privilege database login.** The tasks connect as the RDS master user by default. Create a
-  login that owns only the LODESTAR schema with [`deploy/sql/least-privilege.sql`](../deploy/sql/least-privilege.sql)
-  from a host in the VPC, add `db_user` and `db_password` keys to `lodestar/app`, and point the
-  `LODESTAR_DB_USER` and `LODESTAR_DB_PASSWORD` secrets in both task definitions at them.
+* **Database logins.** The API and scheduler connect as `lodestar_app`, which can only read and write the
+  LODESTAR tables. A `db-migrate` container in each task runs first with the RDS master user (the only
+  container that gets that secret), applies the schema and keeps `lodestar_app` in step with the `db_password`
+  key of `lodestar/app`, which `deploy.sh` generates. Details: [PRODUCTION.md](PRODUCTION.md#database-logins-postgresql).
 * `DbMultiAz=true` for a standby database in a second zone.
 * `ApiDesiredCount` up to 5. Sessions are signed cookies, so any task serves any user. Slack
   event retries are de-duplicated per task.

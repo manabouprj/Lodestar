@@ -20,7 +20,7 @@ from typing import Any
 
 import yaml
 
-from .config import ENV_RE, ROOT, ConfigError, read_raw, slugify
+from .config import ENV_RE, ROOT, ConfigError, example_secrets, read_raw, slugify
 from .objstore import is_url, open_location
 
 CATALOG = ROOT / "config" / "templates" / "catalog.yaml"
@@ -115,8 +115,15 @@ def _read_env(p: Path) -> dict[str, str]:
 
 
 def write_env(p: Path, needed: set[str], org_key: str) -> dict[str, str]:
-    """Add missing variables to .env (never overwrites). Returns the values it generated."""
+    """Add missing variables to .env. Never overwrites a real value; replaces the published .env.example
+    placeholders ("change-me-..."), which the demo setup copies into .env. Returns the values it generated."""
     have = _read_env(p)
+    placeholders = set(example_secrets(have))
+    if placeholders:                     # drop those lines; fresh values are appended below
+        kept = [ln for ln in p.read_text(encoding="utf-8").splitlines()
+                if ln.partition("=")[0].strip() not in placeholders]
+        p.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        have = {k: v for k, v in have.items() if k not in placeholders}
     generated: dict[str, str] = {}
     if "LODESTAR_API_KEYS" not in have:
         keys = {r: secrets.token_urlsafe(24) for r in ("ciso", "analyst", "exec")}
@@ -207,7 +214,8 @@ def init(*, org: str, vertical: str, siem: str, domains: list[str], primary_doma
                 (root / path).mkdir(parents=True, exist_ok=True)
     needed = _env_refs(connectors) | _env_refs(body.get("threat_hunt") or {}) | {"LODESTAR_PUBLIC_URL"}
     generated = write_env(root / ".env", needed, key)
-    created.append(".env: generated " + ", ".join(generated) + " (existing values kept)" if generated else ".env: kept as is")
+    created.append(".env: generated " + ", ".join(generated) + " (other values kept; .env.example placeholders "
+                   "replaced)" if generated else ".env: kept as is")
     missing_mandatory = [m for m in v.mandatory_domains if m not in domains]
     return {"org_key": key, "files": created, "templates": chosen, "generated": generated,
             "mandatory_missing": missing_mandatory, "env_to_fill": sorted(needed)}
@@ -221,7 +229,7 @@ class Report:
     def add(self, level: str, area: str, msg: str, fix: str = "") -> None:
         self.rows.append((level, area, msg, fix))
 
-    def ok(self, area, msg):
+    def ok(self, area, msg, fix=""):           # fix ignored; same signature as warn/fail for (ok if c else warn)(...)
         self.add("PASS", area, msg)
 
     def warn(self, area, msg, fix=""):
@@ -302,6 +310,10 @@ def doctor(config: str | None = None, online: bool = False) -> Report:
     if live and not env_file.exists():
         r.warn("secrets", ".env not found - secrets must come from the environment / secret store")
     keys = os.environ.get("LODESTAR_API_KEYS", "")
+    if live and example_secrets():
+        r.fail("secrets", f"{', '.join(example_secrets())} still hold the published .env.example values - "
+                          "anyone who has read the repository can use them",
+               "run `lodestar init` again (it replaces them) or set random values")
     if live and "ciso" not in keys and not (raw.get("security") or {}).get("oidc", {}).get("issuer"):
         r.fail("secrets", "no ciso API key and no SSO - nobody can administer LODESTAR", "run `lodestar init` or set LODESTAR_API_KEYS")
     elif live:
@@ -323,6 +335,15 @@ def doctor(config: str | None = None, online: bool = False) -> Report:
         store = open_store(base)
         store.ping()
         r.ok("store", f"{store.backend} {store.location} writable, schema v{store.schema_version()}")
+        if store.pg:
+            from .dbsetup import login_privileges
+            priv = login_privileges(store.url)
+            if priv["limited"]:
+                r.ok("store", f"database login {priv['user']} has run-time rights only")
+            else:
+                r.warn("store", f"database login {priv['user']} can do more than LODESTAR needs: {', '.join(priv['extra'])}",
+                       "connect as a limited login: run `lodestar db-migrate` with the administrator login and point "
+                       "LODESTAR_DB_USER / LODESTAR_DB_PASSWORD at the application login (docs/PRODUCTION.md)")
     except Exception as exc:
         where = "the PostgreSQL database (LODESTAR_DATABASE_URL)" if base.database_url else str(base.sqlite_path)
         r.fail("store", f"cannot open {where}: {type(exc).__name__}",

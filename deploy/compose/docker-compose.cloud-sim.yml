@@ -4,6 +4,8 @@
 #   deploy/compose/cloud-sim.sh down    stop and delete everything (volumes included)
 #
 #  browser / API ──► api (2 replicas, read-only, non-root) ──► postgres (managed DB stand-in)
+#                     │                                          ▲ lodestar_app: rows only; lodestar_admin: schema
+#                     │                         db-migrate (one-shot, admin login) ┘
 #                     ▲                     │
 #  scheduler ─────────┘                     └──► s3 (SeaweedFS: S3 / Blob / GCS stand-in) ◄── seed (synthetic exports)
 #
@@ -18,7 +20,7 @@ x-lodestar: &lodestar
     LODESTAR_CONFIG: /app/config/lodestar.cloud-sim.yaml
     LODESTAR_NO_DOTENV: "1"
     LODESTAR_DB_HOST: postgres
-    LODESTAR_DB_USER: lodestar
+    LODESTAR_DB_USER: lodestar_app               # rows only; the schema belongs to lodestar_admin (db-migrate)
     LODESTAR_DB_NAME: lodestar
     LODESTAR_DB_SSLMODE: disable                 # a managed database requires TLS: keep the default (require)
     LODESTAR_DB_PASSWORD_FILE: /run/secrets/db_password
@@ -53,12 +55,29 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: lodestar
+      POSTGRES_USER: lodestar_admin             # the managed database's administrator: used by db-migrate only
       POSTGRES_DB: lodestar
-      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
-    secrets: [db_password]
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_admin_password
+    secrets: [db_admin_password]
     volumes: [pg:/var/lib/postgresql/data]
-    healthcheck: {test: ["CMD", "pg_isready", "-U", "lodestar"], interval: 3s, retries: 30}
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "lodestar_admin", "-d", "lodestar"], interval: 3s, retries: 30}
+
+  db-migrate:                                   # applies the schema and (re)creates lodestar_app, then exits
+    <<: *lodestar
+    command: ["python", "-m", "lodestar", "db-migrate"]
+    environment:                                 # the database settings only: no app secrets in this container
+      LODESTAR_NO_DOTENV: "1"
+      LODESTAR_LOG_FORMAT: json
+      LODESTAR_DB_HOST: postgres
+      LODESTAR_DB_NAME: lodestar
+      LODESTAR_DB_SSLMODE: disable
+      LODESTAR_DB_USER: lodestar_app
+      LODESTAR_DB_PASSWORD_FILE: /run/secrets/db_password
+      LODESTAR_DB_ADMIN_USER: lodestar_admin
+      LODESTAR_DB_ADMIN_PASSWORD_FILE: /run/secrets/db_admin_password
+    secrets: [db_password, db_admin_password]
+    restart: "no"
+    depends_on: {postgres: {condition: service_healthy}}
 
   s3:
     image: chrislusf/seaweedfs:3.97
@@ -88,7 +107,7 @@ services:
     command: ["python", "-m", "lodestar", "serve", "--host", "0.0.0.0", "--port", "8080", "--forwarded-allow-ips", "*"]   # reachable only through the gateway
     deploy: {replicas: 2}
     expose: ["8080"]
-    depends_on: {postgres: {condition: service_healthy}, seed: {condition: service_completed_successfully}}
+    depends_on: {db-migrate: {condition: service_completed_successfully}, seed: {condition: service_completed_successfully}}
 
   scheduler:
     <<: *lodestar
@@ -96,7 +115,7 @@ services:
     environment:
       <<: *env
       LODESTAR_FILE_SETTLE_SECONDS: "0"          # the seed job has finished writing before the first tick
-    depends_on: {postgres: {condition: service_healthy}, seed: {condition: service_completed_successfully}}
+    depends_on: {db-migrate: {condition: service_completed_successfully}, seed: {condition: service_completed_successfully}}
 
   gateway:                                      # stands in for the cloud load balancer: one port, two replicas
     image: nginx:1.27-alpine
@@ -106,6 +125,7 @@ services:
 
 secrets:
   db_password: {file: ./.secrets/db_password}
+  db_admin_password: {file: ./.secrets/db_admin_password}
   api_keys: {file: ./.secrets/api_keys}
   session_secret: {file: ./.secrets/session_secret}
   webhook_secret: {file: ./.secrets/webhook_secret}

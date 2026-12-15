@@ -43,6 +43,7 @@ jobs:
         run: pytest -q
         env:
           LODESTAR_TEST_DATABASE_URL: postgresql://lodestar:lodestar@127.0.0.1:5432/lodestar_test
+          LODESTAR_TEST_DATABASE_ADMIN_URL: postgresql://lodestar:lodestar@127.0.0.1:5432/postgres?sslmode=disable
           LODESTAR_DB_POOL_MIN: "0"
           LODESTAR_DB_POOL_MAX: "2"
       # own environment and a fixed version: resolved next to the app's pins, pip picked an older cfn-lint
@@ -81,6 +82,44 @@ jobs:
           tf fmt -check -recursive
           tf init -backend=false -input=false
           tf validate
+  real-services:
+    # the SIEM queue path against a real Kafka broker (SASL_SSL, ACLs, a private CA) and the limited database login
+    # against PostgreSQL 16. Splunk is not started here: it needs its General Terms accepted, so it runs only where
+    # someone has done that (SPLUNK_START_ARGS=--accept-license, see scripts/real-services.sh).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1          # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97      # v7.0.0
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements-dev.txt -r requirements-cloud.txt "confluent-kafka>=2.4"
+      - name: Kafka and PostgreSQL in containers
+        run: |
+          scripts/real-services.sh up > "$RUNNER_TEMP/real-services.env"
+          . "$RUNNER_TEMP/real-services.env"
+          # fail rather than skip if the services did not come up
+          test -n "$LODESTAR_TEST_KAFKA_SASL_BOOTSTRAP" && test -n "$LODESTAR_TEST_DATABASE_ADMIN_URL"
+          pytest -q -rs tests/test_real_services.py tests/test_db_login.py
+      - name: logs
+        if: failure()
+        run: docker compose -p lodestar-real-services logs --tail 80 || true
+      - if: always()
+        run: scripts/real-services.sh down || true
+  cloud-sim:
+    # the Compose cloud simulation: db-migrate as the administrator, two API replicas as lodestar_app, smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1          # v7.0.1
+        with: {persist-credentials: false}
+      - run: deploy/compose/cloud-sim.sh up
+      - name: logs
+        if: failure()
+        run: docker compose -f deploy/compose/docker-compose.cloud-sim.yml logs --tail 80 || true
+      - if: always()
+        run: deploy/compose/cloud-sim.sh down || true
   windows:
     # many teams run LODESTAR on a Windows host (Task Scheduler): the lock must install there
     runs-on: windows-latest

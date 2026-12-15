@@ -102,10 +102,11 @@ variables with `az containerapp update`: the next deployment replaces them.
   front the API with Azure Front Door Premium + WAF, and set `ALLOWED_CIDRS` to the `AzureFrontDoor.Backend`
   ranges. The app also locks out an address after 10 failed sign-ins in 5 minutes
   (`LODESTAR_AUTH_MAX_FAILURES`, `LODESTAR_AUTH_WINDOW_SECONDS`), per replica.
-* **Least-privilege database login.** The apps connect as the server administrator by default. Create a
-  login that owns only the LODESTAR schema with [`deploy/sql/least-privilege.sql`](../deploy/sql/least-privilege.sql)
-  from a host in the VNet, store its password as `db-password`, and set `LODESTAR_DB_USER` under `env` in
-  `settings.json`.
+* **Database logins.** The apps connect as `lodestar_app`, which can only read and write the LODESTAR tables.
+  An init container in each app runs `lodestar db-migrate` with the server administrator (`db-admin-password`,
+  mounted only into that container), applies the schema and keeps `lodestar_app` in step with
+  `db-app-password`. `deploy.sh` generates both and keeps an existing `db-password` as the administrator's.
+  Details: [PRODUCTION.md](PRODUCTION.md#database-logins-postgresql).
 * **Database HA.** Set `highAvailability.mode: ZoneRedundant` and a General Purpose SKU.
 * **Replicas.** `apiMaxReplicas` up to 5. Sessions are signed cookies, so any replica serves any
   user. Slack event retries are de-duplicated per replica.

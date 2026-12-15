@@ -306,7 +306,21 @@ class Store:
                 c.execute("INSERT INTO schema_version VALUES (?)", (version,))
 
     def _migrate_pg(self) -> None:
+        target = len(PG_MIGRATIONS)
         with self._lock, self._conn() as c:
+            # Up to date: touch nothing. A limited application login (lodestar db-migrate) has no right to create
+            # tables, and must not need one; even CREATE TABLE IF NOT EXISTS checks that right first.
+            if c.execute("SELECT to_regclass('schema_version')").fetchone()[0] is not None:
+                current = c.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] or 0
+                if current >= target:
+                    return
+        with self._lock, self._conn() as c:
+            if not c.execute("SELECT has_schema_privilege(current_schema(), 'CREATE')").fetchone()[0]:
+                raise StoreError(
+                    f"the database schema is at version {self._pg_version_or_zero(c)} and this release needs "
+                    f"{target}, but this login ({c.execute('SELECT current_user').fetchone()[0]}) may not change "
+                    "the schema. Run `lodestar db-migrate` with the administrator login first "
+                    "(the deployment templates run it as a job before the API and scheduler start).")
             c.execute("SELECT pg_advisory_xact_lock(?)", (0x10D357A2,))   # one replica migrates, the others wait
             c.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER)")
             current = c.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] or 0
@@ -316,6 +330,12 @@ class Store:
                 for stmt in [x.strip() for x in script.split(";") if x.strip()]:
                     c.raw.execute(stmt)
                 c.execute("INSERT INTO schema_version VALUES (?)", (version,))
+
+    @staticmethod
+    def _pg_version_or_zero(c: _Conn) -> int:
+        if c.execute("SELECT to_regclass('schema_version')").fetchone()[0] is None:
+            return 0
+        return int(c.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] or 0)
 
     def schema_version(self) -> int:
         with self._conn() as c:

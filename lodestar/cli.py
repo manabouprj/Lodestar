@@ -16,6 +16,7 @@
   python -m lodestar test-connector edr      # integrate one product at a time: run it alone and inspect the result
   python -m lodestar kpis                 # KRI provenance: connector / measured by LODESTAR / manual / not measured
   python -m lodestar agents               # print the agent catalogue
+  python -m lodestar db-migrate           # PostgreSQL: migrate as the administrator, grant the app login DML only
 """
 from __future__ import annotations
 
@@ -149,7 +150,15 @@ def cmd_demo(args) -> int:
         print(f"  {res.org_name:32s} {res.vertical:16s} posture {res.snapshot.posture_score:5.1f} | "
               f"signals {len(res.findings):5d} -> today {res.snapshot.open_by_horizon['today']:3d} | "
               f"attack paths {len(res.correlations):2d}")
-    args.out = args.out or str(ROOT / "dist" / "lodestar-dashboard.html")
+    if not args.out:
+        dist = ROOT / "dist"
+        try:
+            dist.mkdir(exist_ok=True)
+            if not os.access(dist, os.W_OK):
+                raise PermissionError(dist)
+        except OSError:                     # the container's read-only image: write next to the reports instead
+            dist = Path(base.reports_dir)
+        args.out = str(dist / "lodestar-dashboard.html")
     args.fragment = False
     cmd_export(argparse.Namespace(config=getattr(args, "config", None), out=args.out, fragment=False,
                                   phase=None, dataset=None))
@@ -625,6 +634,29 @@ def cmd_siem_simulate(args) -> int:
     return 0
 
 
+def cmd_db_migrate(args) -> int:
+    """PostgreSQL: apply the schema as the administrator and give the application login run-time rights only."""
+    from .dbsetup import admin_url, app_login, migrate
+    from .store import StoreError, redact_url
+    admin = ""
+    try:
+        admin = admin_url()
+        user, password = app_login()
+        res = migrate(admin, user, password)
+    except (ConfigError, StoreError) as exc:
+        print(f"db-migrate: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:                    # connection refused, wrong password, no privilege
+        print(f"db-migrate failed on {redact_url(admin) if admin else 'the database'}: "
+              f"{type(exc).__name__}: {redact(str(exc))[:300]}", file=sys.stderr)
+        return 1
+    print(f"schema v{res.schema_version} owned by {res.admin_user}; application login {res.app_user} "
+          f"{'created' if res.created else 'updated'} with SELECT, INSERT, UPDATE, DELETE only")
+    for n in res.notes:
+        print(f"  note: {n}")
+    return 0
+
+
 def main(argv=None) -> int:
     from .config import load_secret_files
     from .ops import configure_logging
@@ -695,5 +727,8 @@ def main(argv=None) -> int:
     ss.add_argument("--alerts", type=int, nargs="+", default=[1_000, 10_000, 100_000])
     ss.add_argument("--max-groups", type=int, default=500)
     ss.set_defaults(fn=cmd_siem_simulate)
+    dbm = sub.add_parser("db-migrate", help="PostgreSQL: migrate the schema with the administrator login and grant the "
+                                            "application login run-time rights only (run before serve / schedule)")
+    dbm.set_defaults(fn=cmd_db_migrate)
     args = p.parse_args(argv)
     return args.fn(args)

@@ -35,6 +35,8 @@ out = {
   "webhook_secret": old.get("webhook_secret") or g(40),
   "session_secret": old.get("session_secret") or g(48),
   "metrics_token": old.get("metrics_token") or g(32),
+  # the application's own database login (lodestar_app, rows only); db-migrate sets it on every task start
+  "db_password": old.get("db_password") or g(32),
   # read only when llm provider is anthropic; ECS needs the key to exist
   "anthropic_api_key": os.environ["ANTHROPIC_API_KEY"] or old.get("anthropic_api_key") or "unused",
 }

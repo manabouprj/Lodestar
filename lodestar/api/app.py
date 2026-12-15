@@ -184,6 +184,10 @@ def _check_production_settings() -> None:
     s = get_settings()
     if s.mode != "live":
         return
+    from ..config import example_secrets
+    if example_secrets():
+        raise RuntimeError(f"{', '.join(example_secrets())} still hold the published .env.example values; "
+                           "run `lodestar init` (it replaces them) or set random values")
     secret = os.environ.get("LODESTAR_SESSION_SECRET", "")
     if len(secret) < 32:
         # without a shared secret every replica / worker / restart signs sessions with its own random key

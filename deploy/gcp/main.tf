@@ -18,7 +18,7 @@ locals {
     LODESTAR_REPORTS_DIR        = "/tmp/reports"
     LODESTAR_DB_HOST            = google_sql_database_instance.db.private_ip_address
     LODESTAR_DB_NAME            = google_sql_database.app.name
-    LODESTAR_DB_USER            = google_sql_user.app.name
+    LODESTAR_DB_USER            = "lodestar_app" # rows only; created by the db-migrate job, not through the Cloud SQL API
     LODESTAR_DB_SSLMODE         = "require"
     LODESTAR_DROP_URL           = "gs://${google_storage_bucket.data.name}/drops"
     LODESTAR_REPORTS_URL        = "gs://${google_storage_bucket.data.name}/reports"
@@ -108,17 +108,32 @@ resource "google_sql_database" "app" {
   instance = google_sql_database_instance.db.name
 }
 
-resource "random_password" "db" {
+resource "random_password" "db" { # lodestar_app, the application login
   length  = 32
   special = false
 }
 
-# Application login. Cloud SQL makes API-created users members of cloudsqlsuperuser; to narrow it to the
-# lodestar database only, run deploy/sql/least-privilege.sql once (see docs/DEPLOY_GCP.md).
-resource "google_sql_user" "app" {
-  name     = "lodestar_app"
+resource "random_password" "db_admin" {
+  length  = 32
+  special = false
+}
+
+# Administrator login, used only by the db-migrate job. Cloud SQL makes users created through its API members of
+# cloudsqlsuperuser, so the application login is NOT created here: `lodestar db-migrate` creates lodestar_app as a
+# plain role with SELECT, INSERT, UPDATE, DELETE on the lodestar tables and nothing else.
+resource "google_sql_user" "admin" {
+  name     = "lodestar_admin"
   instance = google_sql_database_instance.db.name
-  password = random_password.db.result
+  password = random_password.db_admin.result
+}
+
+# Deployments made before v2.6 created lodestar_app here. Terraform forgets it without deleting it, and db-migrate
+# takes it over (see docs/DEPLOY_GCP.md, "Upgrading from 2.5").
+removed {
+  from = google_sql_user.app
+  lifecycle {
+    destroy = false
+  }
 }
 
 # ---------------------------------------------------------------- Cloud Storage (drops + reports), never public
@@ -147,6 +162,11 @@ resource "google_storage_bucket" "data" {
 resource "google_service_account" "app" {
   account_id   = "${var.name}-app"
   display_name = "LODESTAR API and pipeline"
+}
+
+resource "google_service_account" "migrator" {
+  account_id   = "${var.name}-migrate"
+  display_name = "LODESTAR database migrations (administrator login)"
 }
 
 resource "google_service_account" "invoker" {
@@ -181,6 +201,31 @@ resource "google_secret_manager_secret" "app" {
 resource "google_secret_manager_secret_version" "db_password" {
   secret      = google_secret_manager_secret.app["LODESTAR_DB_PASSWORD"].id
   secret_data = random_password.db.result
+}
+
+# The administrator password, readable by the db-migrate job's service account only.
+resource "google_secret_manager_secret" "db_admin" {
+  secret_id = "${var.name}-lodestar-db-admin-password"
+  labels    = local.labels
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_version" "db_admin" {
+  secret      = google_secret_manager_secret.db_admin.id
+  secret_data = random_password.db_admin.result
+}
+
+resource "google_secret_manager_secret_iam_member" "migrator" {
+  for_each = {
+    admin = google_secret_manager_secret.db_admin.id
+    app   = google_secret_manager_secret.app["LODESTAR_DB_PASSWORD"].id
+  }
+  secret_id = each.value
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.migrator.member
 }
 
 resource "google_secret_manager_secret_iam_member" "app" {
@@ -339,6 +384,80 @@ resource "google_cloud_run_v2_job" "pipeline" {
               path    = "value"
               mode    = 256
             }
+          }
+        }
+      }
+    }
+  }
+}
+
+# ---------------------------------------------------------------- Cloud Run job: schema and application login
+# deploy.sh runs it before every rollout: `gcloud run jobs execute <name>-db-migrate --wait`. It applies the schema
+# as lodestar_admin and creates or updates lodestar_app; the API and the pipeline refuse to run on an older schema.
+resource "google_cloud_run_v2_job" "migrate" {
+  name                = "${var.name}-db-migrate"
+  location            = var.region
+  deletion_protection = var.deletion_protection
+  labels              = local.labels
+  depends_on = [google_secret_manager_secret_iam_member.migrator, google_secret_manager_secret_version.db_admin,
+  google_secret_manager_secret_version.db_password, google_sql_user.admin, google_sql_database.app]
+
+  template {
+    task_count = 1
+    template {
+      service_account = google_service_account.migrator.email
+      max_retries     = 1
+      timeout         = "600s"
+      vpc_access {
+        egress = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.vpc.id
+          subnetwork = google_compute_subnetwork.run.id
+        }
+      }
+      containers {
+        image   = var.image
+        command = ["python", "-m", "lodestar", "db-migrate"]
+        resources { limits = { cpu = "1", memory = "1Gi" } }
+        dynamic "env" {
+          for_each = merge(local.env, {
+            LODESTAR_DB_ADMIN_USER          = google_sql_user.admin.name
+            LODESTAR_DB_ADMIN_PASSWORD_FILE = "/run/secrets/db-admin/value"
+            LODESTAR_DB_PASSWORD_FILE       = "/run/secrets/db-app/value"
+          })
+          content {
+            name  = env.key
+            value = env.value
+          }
+        }
+        volume_mounts {
+          name       = "db-admin"
+          mount_path = "/run/secrets/db-admin"
+        }
+        volume_mounts {
+          name       = "db-app"
+          mount_path = "/run/secrets/db-app"
+        }
+      }
+      volumes {
+        name = "db-admin"
+        secret {
+          secret = google_secret_manager_secret.db_admin.secret_id
+          items {
+            version = "latest"
+            path    = "value"
+            mode    = 256
+          }
+        }
+      }
+      volumes {
+        name = "db-app"
+        secret {
+          secret = google_secret_manager_secret.app["LODESTAR_DB_PASSWORD"].secret_id
+          items {
+            version = "latest"
+            path    = "value"
+            mode    = 256
           }
         }
       }

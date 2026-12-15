@@ -4,7 +4,13 @@ image: {repository: <region>-docker.pkg.dev/<project>/lodestar/lodestar, digest:
 serviceAccount:
   annotations: {iam.gke.io/gcp-service-account: "lodestar@<project>.iam.gserviceaccount.com"}
   automountServiceAccountToken: true
-database: {host: <cloud-sql-private-ip>, user: lodestar_app, sslmode: require}
+database:
+  host: <cloud-sql-private-ip>
+  user: lodestar_app
+  sslmode: require
+  migrate:                        # `lodestar db-migrate` before each install/upgrade, as the administrator
+    adminUser: postgres
+    existingSecret: lodestar-db-admin   # key LODESTAR_DB_ADMIN_PASSWORD; Secret Manager secret synced into a Kubernetes Secret (External Secrets), or created by hand
 objectStorage:
   dropUrl: gs://<bucket>/drops
   reportsUrl: gs://<bucket>/reports

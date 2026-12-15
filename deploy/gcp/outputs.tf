@@ -18,6 +18,11 @@ output "secrets_to_fill" {
   description = "Secret Manager secrets that deploy.sh fills (or add versions yourself)."
 }
 
+output "migrate_job" {
+  value       = google_cloud_run_v2_job.migrate.name
+  description = "Run before each rollout: gcloud run jobs execute <job> --region <region> --wait (deploy.sh does)."
+}
+
 output "service_account" {
   value = google_service_account.app.email
 }

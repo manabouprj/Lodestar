@@ -33,9 +33,22 @@ database:
   host: ""                        # PostgreSQL host (Azure Database for PostgreSQL, RDS, Cloud SQL, CloudNativePG ...)
   port: 5432
   name: lodestar
-  user: lodestar
+  user: lodestar_app              # the application login: rows only, never schema changes (db-migrate creates it)
   sslmode: require                # verify-full with a CA bundle where your provider supports it
   # the password (or a full LODESTAR_DATABASE_URL) comes from the secret: key LODESTAR_DB_PASSWORD
+  # Before every install and upgrade a Job runs `lodestar db-migrate` with the administrator login: it applies the
+  # schema and creates or updates the application login with SELECT, INSERT, UPDATE, DELETE only. The API and the
+  # scheduler never see the administrator password: it lives in its own Secret, mounted in the Job only.
+  migrate:
+    enabled: true
+    adminUser: ""                 # required: the database administrator (RDS master user, Azure admin login, postgres)
+    existingSecret: ""            # Secret with the key LODESTAR_DB_ADMIN_PASSWORD (recommended)
+    create: {}                    # dev only: {LODESTAR_DB_ADMIN_PASSWORD: "..."}
+    serviceAccountName: ""        # default: the chart's ServiceAccount (created first, so cloud identity works)
+    activeDeadlineSeconds: 600
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 512Mi}
 
 objectStorage:
   dropUrl: ""                     # s3://bucket/drops | az://account/container/drops | gs://bucket/drops

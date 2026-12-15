@@ -25,6 +25,13 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "lodestar.secretName" -}}
 {{- default (printf "%s-secrets" (include "lodestar.fullname" .)) .Values.secrets.existingSecret -}}
 {{- end -}}
+{{- define "lodestar.adminSecretName" -}}
+{{- default (printf "%s-db-admin" (include "lodestar.fullname" .)) .Values.database.migrate.existingSecret -}}
+{{- end -}}
+{{/* The migration Job runs whenever PostgreSQL is configured through database.host. */}}
+{{- define "lodestar.migrateEnabled" -}}
+{{- if and .Values.database.migrate.enabled .Values.database.host -}}true{{- end -}}
+{{- end -}}
 
 {{/* Environment shared by the API and the scheduler. Secrets are files under /run/secrets/lodestar. */}}
 {{- define "lodestar.env" -}}

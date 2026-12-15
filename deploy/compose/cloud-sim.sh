@@ -13,7 +13,8 @@ rand() { head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' | head -c "${1:-48}
 
 secrets() {
   mkdir -p .secrets && chmod 700 .secrets
-  [ -s .secrets/db_password ]    || rand 32 > .secrets/db_password
+  [ -s .secrets/db_password ]    || rand 32 > .secrets/db_password          # lodestar_app (rows only)
+  [ -s .secrets/db_admin_password ] || rand 32 > .secrets/db_admin_password  # lodestar_admin (db-migrate only)
   [ -s .secrets/session_secret ] || rand 48 > .secrets/session_secret
   [ -s .secrets/webhook_secret ] || rand 40 > .secrets/webhook_secret
   [ -s .secrets/metrics_token ]  || rand 40 > .secrets/metrics_token
@@ -65,6 +66,8 @@ print(sum(1 for o in s3.list_objects_v2(Bucket='lodestar',Prefix='reports/').get
   case "$codes" in *429*) check "repeated bad sign-ins are throttled" 429 429 ;; *) check "repeated bad sign-ins are throttled" 429 "$codes" ;; esac
   check "API containers run as non-root uid 10001"           10001 "$("${COMPOSE[@]}" exec -T api id -u | tr -d '\r')"
   check "API root filesystem is read-only"                   ro "$("${COMPOSE[@]}" exec -T api sh -c 'touch /app/x 2>/dev/null && echo rw || echo ro' | tr -d '\r')"
+  check "app logs in as lodestar_app, which cannot change the schema" 1 "$("${COMPOSE[@]}" exec -T api python -m lodestar doctor 2>/dev/null | grep -c 'database login lodestar_app has run-time rights only' | tr -d '\r' || true)"
+  check "the admin password is not mounted in the API"      ro-absent "$("${COMPOSE[@]}" exec -T api sh -c 'test -e /run/secrets/db_admin_password && echo present || echo ro-absent' | tr -d '\r')"
   check "no secret in the container environment"             0 "$("${COMPOSE[@]}" exec -T api sh -c 'env | grep -c -E "^(LODESTAR_API_KEYS|LODESTAR_SESSION_SECRET|LODESTAR_DB_PASSWORD|AWS_SECRET_ACCESS_KEY)="' | tr -d '\r' || true)"
   [ "$FAILED" = 0 ] && echo "Cloud simulation: all checks passed." || { echo "Cloud simulation: some checks FAILED."; exit 1; }
 }

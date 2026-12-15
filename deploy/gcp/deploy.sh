@@ -3,7 +3,7 @@
 # + Cloud Storage + Secret Manager + Vertex AI. Needs: gcloud (logged in), terraform >= 1.6, docker.
 #   PROJECT=my-project REGION=europe-west2 [DOMAIN=lodestar.example.com] [ALLOWED=203.0.113.0/24] ./deploy/gcp/deploy.sh
 # Re-running keeps the generated secrets unless ROTATE=1. Secret values never pass through Terraform state,
-# except the database password, so keep the state in an access-controlled bucket (see versions.tf).
+# except the two database passwords, so keep the state in an access-controlled bucket (see versions.tf).
 set -euo pipefail
 : "${PROJECT:?set PROJECT}"; REGION="${REGION:-europe-west2}"
 NAME="${NAME:-lodestar}"; TAG="${TAG:-2.5.0}"; PROVIDER="${LLM_PROVIDER:-vertex}"
@@ -39,7 +39,11 @@ put LODESTAR_WEBHOOK_SECRET "$(gen 40)"
 put LODESTAR_METRICS_TOKEN "$(gen 32)"
 [ "$PROVIDER" = anthropic ] && put ANTHROPIC_API_KEY "${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY}"
 
-# 3. everything else
+# 3. the database first: schema and the lodestar_app login, as the administrator (before the new image serves)
+"${TF[@]}" apply -input=false -auto-approve "${VARS[@]}" -target=google_cloud_run_v2_job.migrate
+gcloud run jobs execute "$NAME-db-migrate" --region "$REGION" --project "$PROJECT" --wait
+
+# 4. everything else
 "${TF[@]}" apply -input=false -auto-approve "${VARS[@]}"
 "${TF[@]}" output
 echo "API keys: gcloud secrets versions access latest --secret $NAME-lodestar-api-keys --project $PROJECT"

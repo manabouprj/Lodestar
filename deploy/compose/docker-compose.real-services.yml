@@ -1,0 +1,52 @@
+# Real Kafka, PostgreSQL and Splunk Enterprise in containers, for the connector tests that need the real software
+# rather than the emulators in tests/. Started, configured and torn down by scripts/real-services.sh; FICTIONAL data
+# only, bound to 127.0.0.1, nothing here is meant to be reachable from another machine.
+#
+#   kafka     Apache Kafka 3.9 (KRaft): PLAINTEXT :9092 for the test producer (super user), SASL_SSL + SCRAM-SHA-512
+#             :9093 for LODESTAR with a read-only ACL, the way a production broker is set up
+#   postgres  PostgreSQL 16 with an administrator login; `lodestar db-migrate` creates the limited application login
+#   splunk    Splunk Enterprise 9.4 (60-day trial licence) with a stand-in for the Enterprise Security `notable`
+#             macro and index. Profile `splunk`: it starts only if you set SPLUNK_START_ARGS=--accept-license,
+#             which accepts the Splunk General Terms (https://www.splunk.com/en_us/legal/splunk-general-terms.html).
+#             Read them first: that decision is yours, and nothing in this repository makes it for you.
+#
+# Microsoft Sentinel has no local edition: it stays on the HTTP emulator (tests/siem_emulator.py).
+name: lodestar-real-services
+
+services:
+  kafka:
+    image: apache/kafka:3.9.1
+    ports: ["127.0.0.1:9092:9092", "127.0.0.1:9093:9093"]
+    entrypoint: ["bash", "-c"]
+    command:
+      - /opt/kafka/bin/kafka-storage.sh format --ignore-formatted -t "$$(/opt/kafka/bin/kafka-storage.sh random-uuid)"
+        -c /config/server.properties && exec /opt/kafka/bin/kafka-server-start.sh /config/server.properties
+    volumes:
+      - "${LODESTAR_RS_CERTS:?run scripts/real-services.sh}:/certs:ro"
+      - ./kafka.real-services.properties:/config/server.properties:ro
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 3s
+      retries: 60
+
+  postgres:
+    image: postgres:16
+    ports: ["127.0.0.1:5432:5432"]
+    environment:
+      POSTGRES_USER: lodestar_admin
+      POSTGRES_DB: lodestar
+      POSTGRES_PASSWORD: ${LODESTAR_RS_PG_PASSWORD:?run scripts/real-services.sh}
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "lodestar_admin", "-d", "lodestar"], interval: 3s, retries: 40}
+
+  splunk:
+    image: splunk/splunk:9.4
+    profiles: [splunk]
+    ports: ["127.0.0.1:8089:8089"]
+    environment:
+      SPLUNK_START_ARGS: ${SPLUNK_START_ARGS:-}   # empty: the Splunk image refuses to start until you accept its terms
+      SPLUNK_PASSWORD: ${LODESTAR_RS_SPLUNK_PASSWORD:?run scripts/real-services.sh}
+      SPLUNKD_SSL_CERT: /certs/splunk.pem
+      SPLUNKD_SSL_CA: /certs/ca.pem
+      SPLUNKD_SSL_PASSWORD: ${LODESTAR_RS_KEY_PASSWORD:?run scripts/real-services.sh}
+    volumes: ["${LODESTAR_RS_CERTS}:/certs:ro"]
+    # health: the image's own HEALTHCHECK (Ansible provisioning finished and splunkd answering)

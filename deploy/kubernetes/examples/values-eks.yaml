@@ -4,7 +4,13 @@ image: {repository: <account>.dkr.ecr.<region>.amazonaws.com/lodestar, digest: "
 serviceAccount:
   annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::<account>:role/lodestar-app"}
   automountServiceAccountToken: true          # IRSA projects a web identity token
-database: {host: <instance>.<id>.<region>.rds.amazonaws.com, user: lodestar_app, sslmode: require}
+database:
+  host: <instance>.<id>.<region>.rds.amazonaws.com
+  user: lodestar_app
+  sslmode: require
+  migrate:                        # `lodestar db-migrate` before each install/upgrade, as the administrator
+    adminUser: <rds-master-user>
+    existingSecret: lodestar-db-admin   # key LODESTAR_DB_ADMIN_PASSWORD; the RDS master secret synced into a Kubernetes Secret (External Secrets), or created by hand
 objectStorage:
   dropUrl: s3://<bucket>/drops
   reportsUrl: s3://<bucket>/reports
