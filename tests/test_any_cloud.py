@@ -157,6 +157,7 @@ def test_unreadable_secret_file_is_a_config_error(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------------------------- Vertex AI
 def test_vertex_provider(monkeypatch):
     from lodestar import llm
+    pytest.importorskip("anthropic")  # the base test job installs no model SDK
     monkeypatch.delenv("ANTHROPIC_VERTEX_PROJECT_ID", raising=False)
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
     ok, msg = llm.check({"provider": "vertex"})
