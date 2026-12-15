@@ -1,5 +1,6 @@
-// LODESTAR on Azure: Container Apps (API + scheduler), PostgreSQL Flexible Server, Key Vault,
-// a user-assigned managed identity, and optional Claude on Azure AI Foundry through that identity.
+// LODESTAR on Azure: Container Apps (API + scheduler) in a VNet, PostgreSQL Flexible Server on a delegated
+// subnet with no public endpoint, Blob Storage for file drops and reports (Entra ID only, no shared keys),
+// Key Vault, a user-assigned managed identity, and optional Claude on Azure AI Foundry through that identity.
 // Deploy with deploy/azure/deploy.sh (it generates the secrets) - see docs/DEPLOY_AZURE.md.
 targetScope = 'resourceGroup'
 
@@ -67,10 +68,23 @@ param customPublicUrl string = ''
 param postgresSku string = 'Standard_B1ms'
 param postgresTier string = 'Burstable'
 
+@description('Put PostgreSQL on a private subnet with no public endpoint (recommended). An existing server created with public access cannot be switched in place: keep false for it, or move the data to a new server.')
+param privateNetwork bool = true
+
+@description('VNet address space (privateNetwork only).')
+param vnetAddressPrefix string = '10.40.0.0/16'
+
+@description('Client IP ranges (CIDR) allowed to reach the API, e.g. your corporate egress. Empty = anyone (the API still requires authentication).')
+param allowedIngressCidrs array = []
+
+@description('Public IP ranges (CIDR, no /31 or /32 prefixes below /30) that may write file drops to the storage account, e.g. an export server outside Azure. Container Apps reach it through the VNet.')
+param storageAllowedIps array = []
+
 @description('Extra environment variables for both apps (connector and SSO settings), as {NAME: value}.')
 param extraEnv object = {}
 
 @description('Connector / SSO secrets as {ENV_VAR: key-vault-secret-name}. Add the secrets to Key Vault first.')
+#disable-next-line secure-secrets-in-params // Key Vault secret NAMES, not values
 param extraSecretRefs object = {}
 
 var suffix = uniqueString(resourceGroup().id, name)
@@ -78,6 +92,10 @@ var kvName = take('${name}kv${suffix}', 24)
 var pgName = '${name}-pg-${suffix}'
 var apiAppName = '${name}-api'
 var useFoundry = llmProvider == 'foundry' && !empty(foundryResourceName)
+var storageName = take('${name}st${suffix}', 24)
+var dataContainer = 'lodestar'
+var appsSubnetId = resourceId('Microsoft.Network/virtualNetworks/subnets', '${name}-vnet', 'apps')
+var pgSubnetId = resourceId('Microsoft.Network/virtualNetworks/subnets', '${name}-vnet', 'postgres')
 
 // ---------------------------------------------------------------- identity, logs, secrets
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
@@ -158,6 +176,99 @@ module foundryAccess 'foundry-role.bicep' = if (useFoundry) {
   }
 }
 
+// ---------------------------------------------------------------- network
+resource vnet 'Microsoft.Network/virtualNetworks@2024-01-01' = if (privateNetwork) {
+  name: '${name}-vnet'
+  location: location
+  properties: {
+    addressSpace: { addressPrefixes: [vnetAddressPrefix] }
+    subnets: [
+      {
+        name: 'apps'   // Container Apps environment (workload profiles): /27 or larger, delegated
+        properties: {
+          addressPrefix: cidrSubnet(vnetAddressPrefix, 23, 0)
+          delegations: [{ name: 'apps', properties: { serviceName: 'Microsoft.App/environments' } }]
+          serviceEndpoints: [{ service: 'Microsoft.Storage' }]
+        }
+      }
+      {
+        name: 'postgres'   // PostgreSQL Flexible Server: delegated, reachable only inside the VNet
+        properties: {
+          addressPrefix: cidrSubnet(vnetAddressPrefix, 24, 2)
+          delegations: [{ name: 'pg', properties: { serviceName: 'Microsoft.DBforPostgreSQL/flexibleServers' } }]
+        }
+      }
+    ]
+  }
+}
+
+resource pgDns 'Microsoft.Network/privateDnsZones@2020-06-01' = if (privateNetwork) {
+  name: '${name}${suffix}.private.postgres.database.azure.com'
+  location: 'global'
+}
+
+resource pgDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2020-06-01' = if (privateNetwork) {
+  parent: pgDns
+  name: '${name}-vnet'
+  location: 'global'
+  properties: { registrationEnabled: false, virtualNetwork: { id: vnet.id } }
+}
+
+// ---------------------------------------------------------------- object storage (file drops + reports)
+resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+  name: storageName
+  location: location
+  sku: { name: 'Standard_ZRS' }
+  kind: 'StorageV2'
+  dependsOn: [vnet]
+  properties: {
+    minimumTlsVersion: 'TLS1_2'
+    supportsHttpsTrafficOnly: true
+    allowBlobPublicAccess: false
+    allowSharedKeyAccess: false          // Entra ID (managed identity) only
+    defaultToOAuthAuthentication: true
+    publicNetworkAccess: 'Enabled'
+    networkAcls: {
+      defaultAction: privateNetwork ? 'Deny' : 'Allow'
+      bypass: 'AzureServices'
+      virtualNetworkRules: privateNetwork ? [{ id: appsSubnetId, action: 'Allow' }] : []
+      ipRules: [for ip in storageAllowedIps: { value: ip, action: 'Allow' }]
+    }
+    encryption: {
+      keySource: 'Microsoft.Storage'
+      requireInfrastructureEncryption: true
+      services: { blob: { enabled: true } }
+    }
+  }
+}
+
+resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = {
+  parent: storage
+  name: 'default'
+  properties: {
+    isVersioningEnabled: true
+    deleteRetentionPolicy: { enabled: true, days: 14 }
+    containerDeleteRetentionPolicy: { enabled: true, days: 14 }
+  }
+}
+
+resource dataBlobs 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobService
+  name: dataContainer
+  properties: { publicAccess: 'None' }
+}
+
+// Storage Blob Data Contributor on the one container (not the account)
+resource blobWrite 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(dataBlobs.id, identity.id, 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
+  scope: dataBlobs
+  properties: {
+    principalId: identity.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
+  }
+}
+
 // ---------------------------------------------------------------- database
 resource pg 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
   name: pgName
@@ -171,8 +282,20 @@ resource pg 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
     backup: { backupRetentionDays: 14, geoRedundantBackup: 'Disabled' }
     highAvailability: { mode: 'Disabled' }
     authConfig: { activeDirectoryAuth: 'Disabled', passwordAuth: 'Enabled' }
-    network: { publicNetworkAccess: 'Enabled' }
+    network: privateNetwork ? {
+      delegatedSubnetResourceId: pgSubnetId
+      privateDnsZoneArmResourceId: pgDns.id
+      publicNetworkAccess: 'Disabled'
+    } : { publicNetworkAccess: 'Enabled' }
   }
+  dependsOn: privateNetwork ? [pgDnsLink] : []
+}
+
+// Server parameters: TLS 1.2+ only, connection logging.
+resource pgTls 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2024-08-01' = {
+  parent: pg
+  name: 'ssl_min_protocol_version'
+  properties: { value: 'TLSv1.2', source: 'user-override' }
 }
 
 resource pgDb 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2024-08-01' = {
@@ -181,8 +304,9 @@ resource pgDb 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2024-08-01' =
   properties: { charset: 'UTF8', collation: 'en_US.utf8' }
 }
 
-// Azure services only (Container Apps outbound). For a private endpoint / VNet see docs/DEPLOY_AZURE.md.
-resource pgFirewall 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = {
+// Only without privateNetwork: Azure services (Container Apps outbound). Any Azure tenant's services match
+// this rule, so prefer privateNetwork.
+resource pgFirewall 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = if (!privateNetwork) {
   parent: pg
   name: 'AllowAzureServices'
   properties: { startIpAddress: '0.0.0.0', endIpAddress: '0.0.0.0' }
@@ -192,7 +316,10 @@ resource pgFirewall 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@202
 resource env 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: '${name}-env'
   location: location
+  dependsOn: [vnet]
   properties: {
+    workloadProfiles: [{ name: 'Consumption', workloadProfileType: 'Consumption' }]
+    vnetConfiguration: privateNetwork ? { infrastructureSubnetId: appsSubnetId, internal: false } : null
     appLogsConfiguration: {
       destination: 'log-analytics'
       logAnalyticsConfiguration: {
@@ -232,19 +359,27 @@ var commonEnv = concat([
   { name: 'LODESTAR_DB_NAME', value: 'lodestar' }
   { name: 'LODESTAR_DB_USER', value: dbAdminLogin }
   { name: 'LODESTAR_DB_SSLMODE', value: 'require' }
-  { name: 'LODESTAR_DB_PASSWORD', secretRef: 'db-password' }
-  { name: 'LODESTAR_API_KEYS', secretRef: 'api-keys' }
-  { name: 'LODESTAR_WEBHOOK_SECRET', secretRef: 'webhook-secret' }
-  { name: 'LODESTAR_SESSION_SECRET', secretRef: 'session-secret' }
-  { name: 'LODESTAR_METRICS_TOKEN', secretRef: 'metrics-token' }
+  // secrets are mounted as files (volume 'secrets'), not environment variables
+  { name: 'LODESTAR_DB_PASSWORD_FILE', value: '/mnt/secrets/db-password' }
+  { name: 'LODESTAR_API_KEYS_FILE', value: '/mnt/secrets/api-keys' }
+  { name: 'LODESTAR_WEBHOOK_SECRET_FILE', value: '/mnt/secrets/webhook-secret' }
+  { name: 'LODESTAR_SESSION_SECRET_FILE', value: '/mnt/secrets/session-secret' }
+  { name: 'LODESTAR_METRICS_TOKEN_FILE', value: '/mnt/secrets/metrics-token' }
+  { name: 'LODESTAR_DROP_URL', value: 'az://${storageName}/${dataContainer}/drops' }
+  { name: 'LODESTAR_REPORTS_URL', value: 'az://${storageName}/${dataContainer}/reports' }
+  { name: 'LODESTAR_REPORTS_DIR', value: '/tmp/reports' }
   { name: 'LODESTAR_LLM_PROVIDER', value: llmProvider }
   { name: 'AZURE_CLIENT_ID', value: identity.properties.clientId }
 ], useFoundry ? [
   { name: 'ANTHROPIC_FOUNDRY_RESOURCE', value: foundryResourceName }
   { name: 'LODESTAR_LLM_MODEL', value: foundryDeployment }
 ] : [], llmProvider == 'anthropic' ? [
-  { name: 'ANTHROPIC_API_KEY', secretRef: 'anthropic-api-key' }
+  { name: 'ANTHROPIC_API_KEY_FILE', value: '/mnt/secrets/anthropic-api-key' }
 ] : [], extraEnvVars, extraSecretVars)
+
+var secretVolume = [{ name: 'secrets', storageType: 'Secret' }]   // every app secret as a file under /mnt/secrets
+var secretMount = [{ volumeName: 'secrets', mountPath: '/mnt/secrets' }]
+var ipRestrictions = [for (cidr, i) in allowedIngressCidrs: { name: 'allow-${i}', action: 'Allow', ipAddressRange: cidr }]
 
 var registries = empty(acrName) ? [] : [
   { server: '${acrName}.azurecr.io', identity: identity.id }
@@ -254,7 +389,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
   name: apiAppName
   location: location
   identity: { type: 'UserAssigned', userAssignedIdentities: { '${identity.id}': {} } }
-  dependsOn: [kvRead, kvSecrets, acrPull, pgDb, pgFirewall]
+  dependsOn: [kvRead, kvSecrets, acrPull, pgDb, pgFirewall, blobWrite]
   properties: {
     managedEnvironmentId: env.id
     configuration: {
@@ -264,6 +399,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
         targetPort: 8080
         transport: 'auto'
         allowInsecure: false
+        ipSecurityRestrictions: ipRestrictions
       }
       registries: registries
       secrets: allSecrets
@@ -276,6 +412,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
           command: ['python', '-m', 'lodestar', 'serve', '--host', '0.0.0.0', '--port', '8080', '--forwarded-allow-ips', '*']
           resources: { cpu: json('1.0'), memory: '2Gi' }
           env: commonEnv
+          volumeMounts: secretMount
           probes: [
             // /healthz, not /readyz: /readyz turns 503 when data is stale, which must not take the API down
             { type: 'Liveness', httpGet: { path: '/healthz', port: 8080 }, periodSeconds: 30, failureThreshold: 3 }
@@ -284,6 +421,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
           ]
         }
       ]
+      volumes: secretVolume
       scale: { minReplicas: 1, maxReplicas: apiMaxReplicas }
     }
   }
@@ -293,7 +431,7 @@ resource scheduler 'Microsoft.App/containerApps@2024-03-01' = {
   name: '${name}-scheduler'
   location: location
   identity: { type: 'UserAssigned', userAssignedIdentities: { '${identity.id}': {} } }
-  dependsOn: [kvRead, kvSecrets, acrPull, pgDb, pgFirewall, api]
+  dependsOn: [kvRead, kvSecrets, acrPull, pgDb, pgFirewall, blobWrite, api]
   properties: {
     managedEnvironmentId: env.id
     configuration: {
@@ -309,8 +447,10 @@ resource scheduler 'Microsoft.App/containerApps@2024-03-01' = {
           command: ['python', '-m', 'lodestar', 'schedule', '--tick-minutes', '15']
           resources: { cpu: json('1.0'), memory: '2Gi' }
           env: commonEnv
+          volumeMounts: secretMount
         }
       ]
+      volumes: secretVolume
       // exactly one scheduler; a database lock also stops overlapping runs
       scale: { minReplicas: 1, maxReplicas: 1 }
     }
@@ -322,3 +462,6 @@ output oidcRedirectUri string = '${publicUrl}/auth/callback'
 output keyVaultName string = kv.name
 output postgresServer string = pg.properties.fullyQualifiedDomainName
 output identityClientId string = identity.properties.clientId
+output storageAccount string = storage.name
+output dropUrl string = 'az://${storageName}/${dataContainer}/drops'
+output reportsUrl string = 'az://${storageName}/${dataContainer}/reports'
