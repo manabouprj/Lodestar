@@ -25,3 +25,6 @@ config/*.yaml.*.bak
 backups/
 data/backups/
 deploy/azure/settings.json
+
+# cloud simulation secrets (deploy/compose/cloud-sim.sh)
+deploy/compose/.secrets/

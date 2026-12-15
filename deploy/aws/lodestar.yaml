@@ -11,7 +11,7 @@ Parameters:
     AllowedPattern: "^[a-z][a-z0-9-]{2,20}$"
   ContainerImage:
     Type: String
-    Description: ECR image URI, e.g. 123456789012.dkr.ecr.me-central-1.amazonaws.com/lodestar:2.4.0
+    Description: ECR image URI, e.g. 123456789012.dkr.ecr.me-central-1.amazonaws.com/lodestar:2.5.0
   VpcId:
     Type: AWS::EC2::VPC::Id
   PublicSubnetIds:

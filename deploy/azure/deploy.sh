@@ -8,7 +8,7 @@ set -euo pipefail
 : "${ACR:?set ACR (Azure Container Registry name)}"
 LOCATION="${LOCATION:-$(az group show -n "$RG" --query location -o tsv 2>/dev/null || echo uaenorth)}"
 NAME="${NAME:-lodestar}"
-TAG="${TAG:-2.4.0}"
+TAG="${TAG:-2.5.0}"
 PROVIDER="${LLM_PROVIDER:-$([ -n "${FOUNDRY:-}" ] && echo foundry || echo none)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"

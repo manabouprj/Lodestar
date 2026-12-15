@@ -10,7 +10,7 @@ param name string = 'lodestar'
 
 param location string = resourceGroup().location
 
-@description('Container image, e.g. myregistry.azurecr.io/lodestar:2.4.0')
+@description('Container image, e.g. myregistry.azurecr.io/lodestar:2.5.0')
 param containerImage string
 
 @description('Name of an Azure Container Registry in this resource group that holds the image (empty = public registry or registry credentials set elsewhere).')

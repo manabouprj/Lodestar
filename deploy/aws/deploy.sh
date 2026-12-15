@@ -6,7 +6,7 @@
 set -euo pipefail
 : "${AWS_REGION:?set AWS_REGION}"; : "${VPC:?set VPC}"; : "${PUBLIC_SUBNETS:?}"; : "${PRIVATE_SUBNETS:?}"
 : "${CERT_ARN:?set CERT_ARN (ACM certificate for PUBLIC_URL)}"; : "${PUBLIC_URL:?set PUBLIC_URL}"
-NAME="${NAME:-lodestar}"; TAG="${TAG:-2.4.0}"; PROVIDER="${LLM_PROVIDER:-bedrock}"
+NAME="${NAME:-lodestar}"; TAG="${TAG:-2.5.0}"; PROVIDER="${LLM_PROVIDER:-bedrock}"
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)

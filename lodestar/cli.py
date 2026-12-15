@@ -603,8 +603,10 @@ def cmd_agents(args) -> int:
 
 
 def main(argv=None) -> int:
+    from .config import load_secret_files
     from .ops import configure_logging
     configure_logging()
+    load_secret_files()                 # NAME_FILE / LODESTAR_SECRETS_DIR, before any command reads its environment
     p = argparse.ArgumentParser(prog="lodestar", description="LODESTAR security posture agents")
     p.add_argument("--config", help="path to lodestar.yaml (default config/lodestar.yaml or $LODESTAR_CONFIG)")
     from . import __version__

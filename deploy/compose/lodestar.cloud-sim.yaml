@@ -30,7 +30,7 @@ mcp:
   enabled: true
 
 storage:
-  database_url: ${LODESTAR_DATABASE_URL}
+  database_url: ${LODESTAR_DATABASE_URL:-}   # or LODESTAR_DB_HOST/_USER/_PASSWORD(_FILE)
   keep_runs: 5
 
 assets:
