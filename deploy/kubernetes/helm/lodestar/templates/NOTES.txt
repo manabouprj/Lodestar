@@ -1,0 +1,10 @@
+LODESTAR {{ .Chart.AppVersion }} is installed as {{ include "lodestar.fullname" . }}.
+
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "lodestar.fullname" . }} 8080:{{ .Values.service.port }}
+  curl -s localhost:8080/readyz
+
+Run `helm test {{ .Release.Name }}` to check /healthz and /readyz from inside the cluster.
+{{- if .Values.secrets.create }}
+WARNING: secrets.create stores secrets in Helm release data. Use secrets.existingSecret or secrets.csi in production.
+{{- end }}

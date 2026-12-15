@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "lodestar.fullname" . }}-test
+  labels: {{- include "lodestar.labels" . | nindent 4 }}
+  annotations: {"helm.sh/hook": test, "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: check
+      image: {{ include "lodestar.image" . }}
+      securityContext: {{- toYaml .Values.securityContext | nindent 8 }}
+      command: ["python", "-c", "import urllib.request as u; b='http://{{ include "lodestar.fullname" . }}:{{ .Values.service.port }}'; assert u.urlopen(b+'/healthz').status==200; assert u.urlopen(b+'/readyz').status==200; print('ok')"]

@@ -1,0 +1,39 @@
+{{- if .Values.networkPolicy.enabled }}
+# Nothing may reach the scheduler; only the API port is reachable on the API pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "lodestar.fullname" . }}
+  labels: {{- include "lodestar.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "lodestar.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- if .Values.networkPolicy.ingressFromNamespaces }}
+        {{- range .Values.networkPolicy.ingressFromNamespaces }}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ . }}}}
+        {{- end }}
+        {{- else }}
+        - namespaceSelector: {}
+        {{- end }}
+      ports: [{port: {{ .Values.api.port }}, protocol: TCP}]
+  egress:
+    - to: [{namespaceSelector: {}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    {{- if .Values.networkPolicy.egress.allowAll }}
+    - {}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "lodestar.fullname" . }}-scheduler-no-ingress
+  labels: {{- include "lodestar.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "lodestar.selector" . | nindent 6 }}
+      app.kubernetes.io/component: scheduler
+  policyTypes: [Ingress]
+{{- end }}

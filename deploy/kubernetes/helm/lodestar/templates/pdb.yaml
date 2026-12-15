@@ -1,0 +1,12 @@
+{{- if .Values.api.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "lodestar.fullname" . }}-api
+  labels: {{- include "lodestar.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.api.pdb.minAvailable }}
+  selector:
+    matchLabels: {{- include "lodestar.selector" . | nindent 6 }}
+      app.kubernetes.io/component: api
+{{- end }}

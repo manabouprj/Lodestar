@@ -77,7 +77,7 @@ assets:
   path: config/assets.example.csv   # CMDB / crown-jewel export (merged with demo assets in demo mode)
 
 reporting:
-  output_dir: reports
+  output_dir: ${LODESTAR_REPORTS_DIR:-reports}   # /tmp/reports on a read-only root filesystem
   publish_url: ${LODESTAR_REPORTS_URL:-}    # s3://bucket/reports | az://account/container/reports | gs://bucket/reports
 
 scoring:                        # weights must sum to 1.0

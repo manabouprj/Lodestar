@@ -1,0 +1,17 @@
+# Any other cluster (OpenShift, Rancher, k3s, bare metal): CloudNativePG or an existing PostgreSQL,
+# S3-compatible storage (MinIO, Ceph RGW, SeaweedFS), Secrets from External Secrets Operator / Vault.
+image: {repository: registry.internal/lodestar, digest: "sha256:<digest>"}
+database: {host: lodestar-db-rw.databases.svc, user: lodestar_app, sslmode: verify-full}
+objectStorage:
+  dropUrl: s3://lodestar/drops
+  reportsUrl: s3://lodestar/reports
+  s3EndpointUrl: https://s3.internal
+secrets: {existingSecret: lodestar}   # keys: LODESTAR_API_KEYS, LODESTAR_SESSION_SECRET, LODESTAR_WEBHOOK_SECRET,
+                                      # LODESTAR_METRICS_TOKEN, LODESTAR_DB_PASSWORD, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+networkPolicy: {ingressFromNamespaces: [ingress-nginx, monitoring]}
+ingress:
+  enabled: true
+  className: nginx
+  annotations: {nginx.ingress.kubernetes.io/limit-rpm: "120"}
+  hosts: [{host: lodestar.internal, paths: [{path: /, pathType: Prefix}]}]
+  tls: [{secretName: lodestar-tls, hosts: [lodestar.internal]}]

@@ -1,0 +1,10 @@
+{{- if .Values.config.inline }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "lodestar.fullname" . }}-config
+  labels: {{- include "lodestar.labels" . | nindent 4 }}
+data:
+  lodestar.yaml: |
+{{ .Values.config.inline | indent 4 }}
+{{- end }}
