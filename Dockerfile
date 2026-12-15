@@ -1,7 +1,7 @@
 # LODESTAR - production image (non-root, read-only friendly)
 # docker build -t lodestar:2.5.0 .                      -> any cloud (PostgreSQL, S3/Blob/GCS, Foundry, Bedrock, Vertex)
 # docker build --build-arg EXTRAS=none -t lodestar .    -> smaller single-host image (SQLite, no model SDKs)
-FROM python:3.12-slim AS base
+FROM python:3.15-slim AS base
 ARG EXTRAS=cloud
 LABEL org.opencontainers.image.title="LODESTAR" org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="2.5.0" \
