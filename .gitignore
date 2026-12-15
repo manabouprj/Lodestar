@@ -14,7 +14,7 @@ data/drop/**
 !data/drop/**/
 !data/drop/**/.gitkeep
 dist/
-reports/
+/reports/
 data/demo/
 # deployment data - your CMDB, people directory and backups never belong in git
 config/assets.csv
@@ -28,3 +28,10 @@ deploy/azure/settings.json
 
 # cloud simulation secrets (deploy/compose/cloud-sim.sh)
 deploy/compose/.secrets/
+
+# Terraform working files and your settings (deploy/gcp)
+deploy/gcp/.terraform/
+deploy/gcp/.terraform.lock.hcl
+deploy/gcp/*.tfstate
+deploy/gcp/*.tfstate.*
+deploy/gcp/*.auto.tfvars

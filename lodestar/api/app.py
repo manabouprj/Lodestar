@@ -46,7 +46,6 @@ from ..redact import redact
 from ..reporting import render
 from ..store import Store, open_store
 from ..web import render_dashboard, slug
-from .throttle import throttle
 from .auth import (
     CSRF_COOKIE,
     FLOW_COOKIE,
@@ -59,6 +58,7 @@ from .auth import (
     principal_from_session,
     set_login_cookies,
 )
+from .throttle import throttle
 
 MAX_INGEST_BYTES = 5 * 1024 * 1024
 MAX_CHAT_BYTES = 256 * 1024          # Slack / Teams / dashboard chat payloads are small

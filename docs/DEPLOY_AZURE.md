@@ -3,19 +3,18 @@
 One script deploys the whole stack into a resource group. Plan half a day for the first run,
 most of it spent on the connector settings and SSO for your organisation.
 
-```
- users ──HTTPS──► Container Apps ingress ──► lodestar-api (1-2 replicas, :8080)
-                                                  │            │
-          Key Vault (secrets) ◄── managed identity ┤            ├──► Azure AI Foundry (Claude, Entra ID)
-                                                  ▼            │
-                  PostgreSQL Flexible Server ◄── lodestar-scheduler (exactly 1) ──► SIEM / vendor APIs
-```
+![LODESTAR on Azure, high-level design](architecture/hld-azure.png)
+
+The low-level design (subnets, ports, roles) is in
+[architecture/ARCHITECTURE_ANY_CLOUD.md](architecture/ARCHITECTURE_ANY_CLOUD.md#low-level-design-azure).
 
 | Resource | Purpose |
 |---|---|
-| User-assigned managed identity | Pulls the image from ACR, reads Key Vault, calls Claude on Foundry. No keys in the apps. |
+| User-assigned managed identity | Pulls the image from ACR, reads Key Vault, reads and writes the storage container, calls Claude on Foundry. No keys in the apps. |
+| Virtual network | Apps subnet (/23, delegated to Container Apps) and a PostgreSQL subnet (/24, delegated), private DNS zone for the database |
+| Storage account (ZRS) | Container `lodestar`: `drops/` for file exports, `reports/` for published reports. Shared keys off, Entra sign-in only, network rules, versioning and soft delete. |
 | Key Vault (RBAC, purge protection) | API keys, webhook / session / metrics secrets, database password |
-| PostgreSQL Flexible Server 16 | Findings history, decisions, audit log. 14-day point-in-time restore. |
+| PostgreSQL Flexible Server 16 | Findings history, decisions, audit log. No public endpoint, TLS 1.2 or later, 14-day point-in-time restore. |
 | Container Apps `lodestar-api` | Dashboard, API, chat, webhooks, MCP. Health probes on `/healthz`. |
 | Container Apps `lodestar-scheduler` | Pipeline every 15 minutes, reports, chat brief, ingestion alerts |
 | Log Analytics | Container logs (JSON lines) for 90 days |
@@ -41,7 +40,13 @@ FOUNDRY=my-foundry-resource FOUNDRY_DEPLOYMENT=claude-opus-5-5 \
 ```
 
 Optional: `PUBLIC_URL` (your custom domain), `FOUNDRY_RG` (when the Foundry resource is in another resource group), `NAME`, `TAG`,
-`LLM_PROVIDER=anthropic` with `ANTHROPIC_API_KEY`, `ROTATE=1` to generate new secrets.
+`LLM_PROVIDER=anthropic` with `ANTHROPIC_API_KEY`, `ROTATE=1` to generate new secrets, and:
+
+| Variable | Effect |
+|---|---|
+| `ALLOWED_CIDRS=203.0.113.0/24,198.51.100.0/24` | Only these ranges reach the API (recommended: your corporate egress). Empty allows everyone; the app still requires a key or SSO. |
+| `STORAGE_IPS=203.0.113.10` | Export servers outside Azure that write file drops into the storage account. Azure workloads in the apps subnet are allowed already. |
+| `PRIVATE_NETWORK=false` | Deploy without the VNet (public PostgreSQL limited to Azure services). Chosen for you when the resource group holds a 2.4 deployment; see "Moving a 2.4 deployment to private networking". |
 
 The script builds the image in ACR (`az acr build`, no local Docker needed), generates the secrets,
 and deploys `deploy/azure/main.bicep`. Re-running it is safe: it reuses the secrets already in
@@ -93,18 +98,43 @@ variables with `az containerapp update`: the next deployment replaces them.
 
 ## Hardening options
 
-* **Private networking.** The database accepts connections from Azure services only. For a private
-  endpoint, deploy the Container Apps environment into a VNet and the server with private access
-  (delegated subnet), then remove the `AllowAzureServices` firewall rule.
-* **Ingress restrictions.** `az containerapp ingress access-restriction set` to allow only your
-  corporate egress ranges, or front the API with Azure Front Door + WAF.
+* **Ingress restrictions.** `ALLOWED_CIDRS` (above). For managed WAF rules and rate limits at the edge,
+  front the API with Azure Front Door Premium + WAF, and set `ALLOWED_CIDRS` to the `AzureFrontDoor.Backend`
+  ranges. The app also locks out an address after 10 failed sign-ins in 5 minutes
+  (`LODESTAR_AUTH_MAX_FAILURES`, `LODESTAR_AUTH_WINDOW_SECONDS`), per replica.
+* **Least-privilege database login.** The apps connect as the server administrator by default. Create a
+  login that owns only the LODESTAR schema with [`deploy/sql/least-privilege.sql`](../deploy/sql/least-privilege.sql)
+  from a host in the VNet, store its password as `db-password`, and set `LODESTAR_DB_USER` under `env` in
+  `settings.json`.
 * **Database HA.** Set `highAvailability.mode: ZoneRedundant` and a General Purpose SKU.
 * **Replicas.** `apiMaxReplicas` up to 5. Sessions are signed cookies, so any replica serves any
   user. Slack event retries are de-duplicated per replica.
 
-## Files the cloud cannot see
+## File drops and published reports
 
-`file_drop` connectors read from `/app/data/drop`, which is not persistent in Container Apps.
-Mount an Azure Files share at that path (`az containerapp env storage set`, then a volume mount on
-the scheduler), or use a SIEM / API connector instead. Reports written by the scheduler are also
-kept in the database and served by the API, so they need no share.
+`file_drop` connectors read the newest export from the storage container, under
+`drops/<domain>/` (`LODESTAR_DROP_URL=az://<account>/lodestar/drops`). Give each export job its own Entra
+identity with **Storage Blob Data Contributor** on the container, and its address in `STORAGE_IPS` if it
+runs outside Azure:
+
+```bash
+az storage blob upload --auth-mode login --account-name <account> -c lodestar \
+  -n drops/pam/accounts-$(date +%F).json -f accounts.json
+```
+
+Reports are written to `/tmp/reports` (the root filesystem is read-only) and published to
+`reports/<org>/`. They are also kept in the database and served by the API.
+
+## Moving a 2.4 deployment to private networking
+
+A PostgreSQL server's network mode and a Container Apps environment's VNet are fixed when they are
+created, so `deploy.sh` keeps a 2.4 deployment public until you move it:
+
+1. Take a dump: `pg_dump` from a host allowed by the server firewall, or a server backup.
+2. Deploy into a **new** resource group (or with a new `NAME`) with the default `PRIVATE_NETWORK=true`.
+3. Restore the dump into the new server from a host in the VNet (for example a temporary
+   `az containerapp exec` session on the scheduler, or a jump host in a peered network).
+4. Move the custom domain, then delete the old resource group.
+
+Until then the old server keeps its `AllowAzureServices` rule; restrict it with `ALLOWED_CIDRS` on the apps
+and a strong database password (the script generates one).

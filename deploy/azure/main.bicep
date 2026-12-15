@@ -318,7 +318,8 @@ resource env 'Microsoft.App/managedEnvironments@2024-03-01' = {
   location: location
   dependsOn: [vnet]
   properties: {
-    workloadProfiles: [{ name: 'Consumption', workloadProfileType: 'Consumption' }]
+    // set only for a new private environment: an existing Consumption-only environment cannot take workload profiles
+    workloadProfiles: privateNetwork ? [{ name: 'Consumption', workloadProfileType: 'Consumption' }] : null
     vnetConfiguration: privateNetwork ? { infrastructureSubnetId: appsSubnetId, internal: false } : null
     appLogsConfiguration: {
       destination: 'log-analytics'

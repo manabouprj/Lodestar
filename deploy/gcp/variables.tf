@@ -84,3 +84,15 @@ variable "deletion_protection" {
   type    = bool
   default = true
 }
+
+variable "extra_env" {
+  type        = map(string)
+  default     = {}
+  description = "Plain settings for your connectors and SSO, e.g. { OIDC_ISSUER = \"https://login.example.com\" }. Never secrets."
+}
+
+variable "extra_secrets" {
+  type        = list(string)
+  default     = []
+  description = "Names of secret settings (e.g. OIDC_CLIENT_SECRET). Each gets a Secret Manager secret, mounted as a file and read through NAME_FILE. Add a version before applying."
+}

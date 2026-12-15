@@ -8,9 +8,10 @@ locals {
   app_secrets = toset(concat(
     ["LODESTAR_API_KEYS", "LODESTAR_SESSION_SECRET", "LODESTAR_WEBHOOK_SECRET", "LODESTAR_METRICS_TOKEN", "LODESTAR_DB_PASSWORD"],
     var.llm_provider == "anthropic" ? ["ANTHROPIC_API_KEY"] : [],
+    var.extra_secrets,
   ))
   secret_id = { for s in local.app_secrets : s => lower(replace("${var.name}-${s}", "_", "-")) }
-  env = {
+  env = merge(var.extra_env, {
     LODESTAR_CONFIG             = "/app/config/lodestar.production.yaml"
     LODESTAR_NO_DOTENV          = "1"
     LODESTAR_LOG_FORMAT         = "json"
@@ -25,7 +26,7 @@ locals {
     ANTHROPIC_VERTEX_PROJECT_ID = var.project_id
     CLOUD_ML_REGION             = var.vertex_region
     LODESTAR_PUBLIC_URL         = var.domain == "" ? "" : "https://${var.domain}"
-  }
+  })
   apis = ["run.googleapis.com", "sqladmin.googleapis.com", "secretmanager.googleapis.com", "compute.googleapis.com",
   "servicenetworking.googleapis.com", "cloudscheduler.googleapis.com", "aiplatform.googleapis.com", "storage.googleapis.com"]
 }

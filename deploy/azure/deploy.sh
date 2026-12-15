@@ -25,11 +25,13 @@ val() { local v; v=$(kv_get "$1"); [ -n "$v" ] && echo "$v" || echo "$2"; }
 
 az group create -n "$RG" -l "$LOCATION" -o none
 # PostgreSQL network mode is fixed when the server is created: keep an existing public server as it is.
+# The same holds for the Container Apps environment: VNet integration cannot be added to an existing one.
 EXISTING_PG=$(az postgres flexible-server list -g "$RG" --query "[?starts_with(name,'${NAME}-pg-')].network.publicNetworkAccess | [0]" -o tsv 2>/dev/null || true)
+EXISTING_ENV=$(az containerapp env show -g "$RG" -n "${NAME}-env" --query "properties.vnetConfiguration.infrastructureSubnetId || 'none'" -o tsv 2>/dev/null || true)
 if [ -z "${PRIVATE_NETWORK:-}" ]; then
-  if [ "$EXISTING_PG" = "Enabled" ]; then
+  if [ "$EXISTING_PG" = "Enabled" ] || [ "$EXISTING_ENV" = "none" ]; then
     PRIVATE_NETWORK=false
-    echo "NOTE: the existing PostgreSQL server has public access; keeping it. See docs/DEPLOY_AZURE.md to move to a private server."
+    echo "NOTE: this resource group has a public PostgreSQL server or an environment without a VNet (LODESTAR 2.4); keeping them. See docs/DEPLOY_AZURE.md to move to private networking."
   else
     PRIVATE_NETWORK=true
   fi

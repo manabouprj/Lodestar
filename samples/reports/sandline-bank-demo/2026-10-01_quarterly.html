@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sandline Bank (Demo) · Quarterly Security Risk Report</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: single A4-width document column, print-first. Tokens shared with the LODESTAR dashboard. */
+:root{
+  --ink:#14213a; --ink-2:#4a5670; --ink-3:#7a849a; --paper:#ffffff; --wash:#f3f5f9; --rule:#d9dee8;
+  --brass:#8a5d12; --good:#0b7a0b; --warn:#9a6700; --crit:#b42828;
+  --display:"Barlow Condensed","Arial Narrow",Arial,sans-serif; --body:"IBM Plex Sans","Segoe UI",Arial,sans-serif;
+  --mono:"IBM Plex Mono",Consolas,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--wash);color:var(--ink);font:14px/1.55 var(--body)}
+.doc{max-width:900px;margin:24px auto;background:var(--paper);padding:48px 56px;border:1px solid var(--rule)}
+header.top{display:flex;justify-content:space-between;gap:24px;border-bottom:3px solid var(--ink);padding-bottom:16px;flex-wrap:wrap}
+.eyebrow{font:600 12px/1 var(--display);letter-spacing:.14em;text-transform:uppercase;color:var(--brass)}
+h1{font:700 34px/1.05 var(--display);margin:6px 0 4px;letter-spacing:.01em;text-wrap:balance}
+h2{font:600 21px/1.2 var(--display);letter-spacing:.04em;text-transform:uppercase;margin:36px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--rule)}
+.meta{color:var(--ink-2);font-size:13px}
+.class{font:600 11px/1 var(--mono);letter-spacing:.1em;border:1px solid var(--crit);color:var(--crit);padding:5px 8px;align-self:flex-start}
+.summary{display:grid;grid-template-columns:200px 1fr;gap:28px;margin-top:24px;align-items:start}
+.score{border:1px solid var(--rule);padding:16px;text-align:center}
+.score .n{font:700 64px/1 var(--display);font-variant-numeric:tabular-nums}
+.score .of{color:var(--ink-3);font-size:13px}
+.delta{font:500 13px var(--mono)}
+.up{color:var(--good)} .down{color:var(--crit)}
+.lead{font-size:16px;line-height:1.6;margin:0;max-width:65ch}
+.engine{font:400 11px var(--mono);color:var(--ink-3);margin-top:8px}
+ol.decisions{margin:0;padding-left:20px} ol.decisions li{margin:6px 0;font-weight:500}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{font:600 12px var(--display);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-2);text-align:left;border-bottom:2px solid var(--ink);padding:6px 8px}
+td{border-bottom:1px solid var(--rule);padding:7px 8px;vertical-align:top}
+td.num{text-align:right;font-variant-numeric:tabular-nums;font-family:var(--mono);white-space:nowrap}
+.chip{display:inline-block;font:600 11px/1 var(--mono);padding:3px 6px;border:1px solid currentColor;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
+.within,.on_track,.healthy{color:var(--good)} .near,.attention,.degraded{color:var(--warn)} .breach,.at_risk,.failing,.stale{color:var(--crit)}
+.sev-critical{color:var(--crit)} .sev-high{color:#b45309} .sev-medium{color:var(--warn)} .sev-low{color:var(--ink-3)}
+.path{border-left:4px solid var(--crit);padding:8px 14px;margin:10px 0;background:var(--wash)}
+.path b{font-family:var(--display);font-size:17px;letter-spacing:.02em}
+.small{font-size:12px;color:var(--ink-2)}
+.chart text{font:11px var(--mono);fill:var(--ink-3)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.wrap{overflow-x:auto}
+footer{margin-top:40px;border-top:1px solid var(--rule);padding-top:12px;font-size:11px;color:var(--ink-3)}
+@media (max-width:700px){.doc{padding:24px 16px;margin:0}.summary,.grid2{grid-template-columns:1fr}}
+@media print{body{background:#fff}.doc{border:0;margin:0;padding:0;max-width:none}h2{break-after:avoid}.path,tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<article class="doc">
+<header class="top">
+  <div>
+    <div class="eyebrow">LODESTAR · Banking</div>
+    <h1>Quarterly Security Risk Report</h1>
+    <div class="meta">Sandline Bank (Demo) · 2026-07-03 to 2026-10-01 · Prepared for Board of Directors / Executive Committee</div>
+  </div>
+  <div class="class">CONFIDENTIAL</div>
+</header>
+
+<section class="summary">
+  <div class="score">
+    <div class="eyebrow">Security posture</div>
+    <div class="n">60</div>
+    <div class="of">out of 100 · appetite 75</div>
+    <div class="delta up">+12.9 vs 2026-07-03</div>
+  </div>
+  <div>
+    <div class="eyebrow">Executive summary</div>
+    <p class="lead">Security posture stands at 60.2/100 (up 12.9 points vs previous period). 20 correlated attack path(s) require immediate action; the most significant is: Known-exploited vulnerability under active attack on internet-facing asset. 28 item(s) need action today and 203 this week, distilled from 942 open signals across 20 security controls. Risk appetite is exceeded for: Security posture score, Endpoint protection coverage, Known-exploited vulns open (CISA KEV), Open attack paths (toxic combos). Estimated financial exposure from open critical attack paths: USD 19.5M - USD 85.6M. 5 decision(s) are requested from leadership below.</p>
+    <div class="engine">Narrative engine: template</div>
+  </div>
+</section>
+
+<svg class="chart" viewBox="0 0 640 140" width="100%" role="img" aria-label="Posture score trend from 2026-07-04 to 2026-10-01">
+<line x1="28" x2="612" y1="111.63948497854076" y2="111.63948497854076" stroke="#d9dee8" stroke-width="1"/><text x="2" y="115.63948497854076">42</text><line x1="28" x2="612" y1="68.37768240343348" y2="68.37768240343348" stroke="#d9dee8" stroke-width="1"/><text x="2" y="72.37768240343348">54</text><line x1="28" x2="612" y1="28.72103004291847" y2="28.72103004291847" stroke="#d9dee8" stroke-width="1"/><text x="2" y="32.72103004291847">65</text>  <polyline points="28.0,87.5 34.6,89.6 41.1,89.6 47.7,90.4 54.2,89.6 60.8,87.8 67.4,94.0 73.9,87.5 80.5,91.5 87.1,86.4 93.6,91.1 100.2,85.3 106.7,85.7 113.3,88.9 119.9,89.6 126.4,84.6 133.0,87.1 139.6,90.0 146.1,83.5 152.7,84.6 159.2,88.2 165.8,83.9 172.4,81.4 178.9,81.7 185.5,87.5 192.0,84.6 198.6,80.6 205.2,87.5 211.7,85.0 218.3,80.3 224.9,86.0 231.4,82.4 238.0,79.6 244.5,85.7 251.1,79.2 257.7,86.0 264.2,79.9 270.8,78.1 277.3,77.8 283.9,84.6 290.5,83.9 297.0,80.3 303.6,78.1 310.2,83.9 316.7,76.7 323.3,75.2 329.8,76.7 336.4,82.4 343.0,79.6 349.5,74.5 356.1,80.6 362.7,78.5 369.2,78.8 375.8,75.9 382.3,78.8 388.9,72.3 395.5,79.6 402.0,72.3 408.6,71.6 415.1,74.1 421.7,73.8 428.3,73.4 434.8,71.3 441.4,71.6 448.0,72.0 454.5,77.8 461.1,76.3 467.6,74.1 474.2,73.4 480.8,72.0 487.3,69.5 493.9,70.2 500.4,70.2 507.0,75.6 513.6,69.1 520.1,70.5 526.7,72.7 533.3,70.5 539.8,71.3 546.4,66.2 552.9,70.2 559.5,65.1 566.1,72.0 572.6,70.5 579.2,66.2 585.8,65.5 592.3,66.2 598.9,65.9 605.4,62.6 612.0,46.0" fill="none" stroke="#14213a" stroke-width="2" stroke-linejoin="round"/>
+  <circle cx="612.0" cy="46.02575107296137" r="4" fill="#8a5d12"/>
+  <text x="28" y="134">2026-07-04</text>
+  <text x="612" y="134" text-anchor="end">2026-10-01</text>
+</svg>
+
+<h2>Decisions requested</h2>
+<ol class="decisions"><li>Mandate EDR on all servers; fund replacement of legacy OS that cannot run it</li><li>Endorse an emergency-change policy: known-exploited vulnerabilities fixed within 72 hours</li><li>Authorise a 24-hour emergency change window for attack-path remediation</li><li>Fund fraud-operations capacity or automation to clear alerts within 24 hours</li><li>Make real-time fraud scoring a go-live condition for every payment channel</li></ol>
+
+<h2>Waiting on people (25)</h2>
+<p class="small">Agents have prepared these; no system is changed until the named role decides.</p>
+<div class="wrap"><table><thead><tr><th>When</th><th>Decision</th><th>Decides</th><th>Agents will not</th></tr></thead><tbody>
+<tr><td><span class="chip near">today</span></td><td>Confirm Microsoft Purview DLP outage, owner and interim cover</td><td>CISO, Data Protection lead</td><td class="small">Restart, reconfigure or re-license the control</td></tr><tr><td><span class="chip near">this week</span></td><td>Fix or formally accept 16 critical finding(s) overdue by more than twice the SLA</td><td>Asset owners, CISO (risk acceptance authority)</td><td class="small">Accept risk or close findings on anyone&#39;s behalf</td></tr><tr><td><span class="chip near">this week</span></td><td>Hold payment and suspend payment rights for h.farouk44@sandlinebank.example <span class="chip near">regulatory</span></td><td>Head of Fraud, Head of Payments Operations, HR / Legal</td><td class="small">Hold, recall or release payments; Suspend the employee</td></tr><tr><td><span class="chip near">this week</span></td><td>Approve endpoint isolation after phishing compromise of p.khan23@sandlinebank.example</td><td>SOC lead</td><td class="small">Isolate the device or purge mailboxes</td></tr><tr><td><span class="chip near">this week</span></td><td>Approve joint cyber-fraud response for campaign via sandlinebank-verify-login.example</td><td>Head of Fraud, CISO, Customer Operations</td><td class="small">Block or restrict customer accounts; Hold or recall payments; Contact customers</td></tr><tr><td><span class="chip near">this week</span></td><td>Approve credential reset and session revocation for privileged account o.costa1@sandlinebank.example</td><td>Identity &amp; Access lead, Account owner&#39;s manager</td><td class="small">Disable, reset or lock any account; Change PAM or IdP policy</td></tr></tbody></table></div>
+
+<h2>Key risk indicators vs appetite</h2>
+<div class="wrap"><table>
+<thead><tr><th>Indicator</th><th class="num">Now</th><th class="num">Appetite</th><th class="num">Change</th><th>Trend</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>Security posture score</td><td class="num">60.2/100</td><td class="num">≥ 75/100</td>
+<td class="num">+12.9</td><td>improving</td><td><span class="chip breach">breach</span></td></tr>
+<tr><td>Endpoint protection coverage<div class="small">connector:edr</div></td><td class="num">92.2%</td><td class="num">≥ 98%</td>
+<td class="num">+8</td><td>improving</td><td><span class="chip breach">breach</span></td></tr>
+<tr><td>MFA coverage (workforce)<div class="small">connector:identity</div></td><td class="num">98.3%</td><td class="num">≥ 99%</td>
+<td class="num">+8.4</td><td>improving</td><td><span class="chip near">near</span></td></tr>
+<tr><td>Privileged accounts under PAM<div class="small">connector:pam</div></td><td class="num">90.4%</td><td class="num">≥ 95%</td>
+<td class="num">+8.3</td><td>improving</td><td><span class="chip near">near</span></td></tr>
+<tr><td>Critical vulns fixed within SLA<div class="small">connector:vmdr</div></td><td class="num">87.3%</td><td class="num">≥ 90%</td>
+<td class="num">+7.8</td><td>improving</td><td><span class="chip near">near</span></td></tr>
+<tr><td>Known-exploited vulns open (CISA KEV)<div class="small">lodestar:findings</div></td><td class="num">3</td><td class="num">≤ 0</td>
+<td class="num">-2</td><td>improving</td><td><span class="chip breach">breach</span></td></tr>
+<tr><td>Phishing simulation click rate<div class="small">connector:email</div></td><td class="num">6.2%</td><td class="num">≤ 5%</td>
+<td class="num">-4.1</td><td>improving</td><td><span class="chip near">near</span></td></tr>
+<tr><td>Mean time to remediate (critical)<div class="small">connector:vmdr</div></td><td class="num">11.8 days</td><td class="num">≤ 10 days</td>
+<td class="num">-8.2</td><td>improving</td><td><span class="chip near">near</span></td></tr>
+<tr><td>Mean time to detect<div class="small">connector:soc</div></td><td class="num">3.6 h</td><td class="num">≤ 4 h</td>
+<td class="num">-2.3</td><td>improving</td><td><span class="chip within">within</span></td></tr>
+<tr><td>Sector-targeted vulns open (CERT / ISAC advisories)<div class="small">lodestar:findings</div></td><td class="num">1</td><td class="num">≤ 0</td>
+<td class="num">-0.9</td><td>improving</td><td><span class="chip near">near</span></td></tr>
+<tr><td>Researcher-reported high/critical flaws past SLA<div class="small">lodestar:findings</div></td><td class="num">1</td><td class="num">≤ 0</td>
+<td class="num">-0.8</td><td>improving</td><td><span class="chip near">near</span></td></tr>
+<tr><td>Open attack paths (toxic combos)<div class="small">lodestar:findings</div></td><td class="num">20</td><td class="num">≤ 0</td>
+<td class="num">-14</td><td>improving</td><td><span class="chip breach">breach</span></td></tr>
+<tr><td>Fraud detected before loss (by value)<div class="small">connector:fraud</div></td><td class="num">94.4%</td><td class="num">≥ 95%</td>
+<td class="num">+7.9</td><td>improving</td><td><span class="chip near">near</span></td></tr>
+<tr><td>Fraud alert backlog (oldest untriaged)<div class="small">connector:fraud</div></td><td class="num">31 h</td><td class="num">≤ 24 h</td>
+<td class="num">-26.6</td><td>improving</td><td><span class="chip breach">breach</span></td></tr>
+<tr><td>Payment channels under real-time fraud scoring<div class="small">connector:fraud</div></td><td class="num">86.4%</td><td class="num">≥ 100%</td>
+<td class="num">+8.5</td><td>improving</td><td><span class="chip breach">breach</span></td></tr>
+<tr><td>Phishing site takedown time<div class="small">connector:brand</div></td><td class="num">29 h</td><td class="num">≤ 24 h</td>
+<td class="num">-25.2</td><td>improving</td><td><span class="chip near">near</span></td></tr>
+<tr><td>Internet-facing critical exposures<div class="small">lodestar:findings</div></td><td class="num">10</td><td class="num">≤ 0</td>
+<td class="num">-8</td><td>improving</td><td><span class="chip breach">breach</span></td></tr>
+</tbody></table></div>
+
+<h2>Attack paths requiring action (10)</h2>
+<div class="path"><b>Known-exploited vulnerability under active attack on internet-facing asset</b> <span class="chip sev-critical">critical</span> <span class="small">score 100.0</span>
+<div class="small">Internet banking gateway (Citrix ADC) - Core banking · controls: vmdr, waf · MITRE T1190</div>
+<div>An internet-facing system has a CISA-KEV vulnerability AND perimeter/SOC telemetry shows attack traffic against it.</div><div><b style="font-size:13px">Action:</b> Emergency patch or isolate within 24h; apply WAF/IPS virtual patch immediately; hunt for compromise.</div></div>
+<div class="path"><b>Sensitive data exposed in public cloud storage</b> <span class="chip sev-critical">critical</span> <span class="small">score 100.0</span>
+<div class="small">Object storage: customer-docs-archive - Core banking · controls: cloud, dlp · MITRE T1530</div>
+<div>A cloud storage resource is publicly accessible AND DLP classification shows it holds sensitive data.</div><div><b style="font-size:13px">Action:</b> Remove public access now, review access logs for exfiltration, assess breach-notification obligations.</div></div>
+<div class="path"><b>Exploitable application flaw not shielded by WAF</b> <span class="chip sev-high">high</span> <span class="small">score 100.0</span>
+<div class="small">Internet &amp; mobile banking · controls: dast, sast, waf · MITRE T1190</div>
+<div>A high/critical application vulnerability exists AND the application is unprotected or in detect-only WAF mode.</div><div><b style="font-size:13px">Action:</b> Switch WAF to blocking with a virtual patch rule; fast-track the code fix through the release pipeline.</div></div>
+<div class="path"><b>Ransomware blast radius: crown jewel without immutable backup</b> <span class="chip sev-high">high</span> <span class="small">score 100.0</span>
+<div class="small">Core banking server 1 · controls: backup, edr, vmdr · MITRE T1486, T1490</div>
+<div>A critical system has no immutable backup AND has active threats or exploitable vulnerabilities.</div><div><b style="font-size:13px">Action:</b> Enable immutable/air-gapped backup and run a restore test this week; remediate the exposure.</div></div>
+<div class="path"><b>Cyber-enabled fraud: lookalike phishing driving customer account takeover</b> <span class="chip sev-critical">critical</span> <span class="small">score 100.0</span>
+<div class="small">sandlinebank-verify-login.example · controls: brand, fraud · MITRE T1566.002, T1078</div>
+<div>A live lookalike domain is harvesting credentials AND the fraud engine sees account takeover from sessions referred by that domain - cyber and fraud teams are looking at the same campaign.</div><div><b style="font-size:13px">Action:</b> Joint cyber-fraud response: takedown + block the domain, step-up authentication and payment holds for affected accounts, customer notification.</div></div>
+<div class="path"><b>Compromised employee credentials linked to anomalous payment</b> <span class="chip sev-critical">critical</span> <span class="small">score 100.0</span>
+<div class="small">h.farouk44@sandlinebank.example · controls: brand, fraud · MITRE T1078, T1657</div>
+<div>An employee&#39;s credentials are exposed or used riskily AND the same identity approved an anomalous payment - insider fraud or account misuse.</div><div><b style="font-size:13px">Action:</b> Hold or recall the payment, suspend the employee&#39;s payment rights, reset credentials, preserve evidence.</div></div>
+<div class="path"><b>Bot-driven account takeover on a customer channel</b> <span class="chip sev-high">high</span> <span class="small">score 100.0</span>
+<div class="small">Internet &amp; mobile banking · controls: fraud, waf · MITRE T1110.004</div>
+<div>Credential stuffing against a customer-facing login AND confirmed account-takeover activity on the same channel.</div><div><b style="font-size:13px">Action:</b> Turn on bot management and device-bound step-up for the login; reset affected customer credentials.</div></div>
+<div class="path"><b>Researcher-reported flaw already being probed by attackers</b> <span class="chip sev-critical">critical</span> <span class="small">score 100.0</span>
+<div class="small">Internet &amp; mobile banking · controls: bug_bounty, waf · MITRE T1190</div>
+<div>A bug-bounty researcher reported a high/critical flaw on this asset AND perimeter or SOC telemetry shows attack traffic against it - the window between private disclosure and exploitation is closing.</div><div><b style="font-size:13px">Action:</b> Emergency fix or virtual patch now; ask the researcher to retest; review logs for prior exploitation.</div></div>
+<div class="path"><b>Sector-targeted vulnerability present in our estate</b> <span class="chip sev-critical">critical</span> <span class="small">score 100.0</span>
+<div class="small">CVE-2023-4966 on Internet banking gateway (Citrix ADC) · controls: threat_intel, vmdr · MITRE T1190, T0866</div>
+<div>A national CERT / ISAC / vendor advisory reports this vulnerability being targeted at organisations in our sector AND our scanners find it in our estate.</div><div><b style="font-size:13px">Action:</b> Treat as emergency change: patch or mitigate per advisory, hunt for the advisory&#39;s indicators, report status to the CERT/ISAC.</div></div>
+<div class="path"><b>Privileged account takeover risk</b> <span class="chip sev-critical">critical</span> <span class="small">score 93.1</span>
+<div class="small">o.costa1@sandlinebank.example · controls: identity, pam · MITRE T1078.002, T1621</div>
+<div>A privileged identity shows risky sign-in behaviour AND sits outside PAM controls (unvaulted / standing privilege).</div><div><b style="font-size:13px">Action:</b> Force credential reset, revoke sessions, onboard account to PAM vault with JIT access today.</div></div>
+
+<h2>Indicative financial exposure</h2>
+<p>Open attack paths represent an estimated <b>USD 19.5M - USD 85.6M</b> of risk-weighted loss exposure.</p>
+<div class="wrap"><table><thead><tr><th>Attack path</th><th>Business area</th><th class="num">Likelihood</th><th class="num">Low</th><th class="num">High</th></tr></thead><tbody>
+<tr><td>Known-exploited vulnerability under active attack on internet-facing asset</td><td>Internet banking gateway (Citrix ADC) - Core banking</td><td class="num">25%</td><td class="num">USD 2.4M</td><td class="num">USD 10.8M</td></tr><tr><td>Sensitive data exposed in public cloud storage</td><td>Object storage: customer-docs-archive - Core banking</td><td class="num">25%</td><td class="num">USD 1.5M</td><td class="num">USD 3.5M</td></tr><tr><td>Exploitable application flaw not shielded by WAF</td><td>Internet &amp; mobile banking</td><td class="num">25%</td><td class="num">USD 132K</td><td class="num">USD 730K</td></tr><tr><td>Ransomware blast radius: crown jewel without immutable backup</td><td>Core banking server 1</td><td class="num">25%</td><td class="num">USD 3.6M</td><td class="num">USD 21.6M</td></tr><tr><td>Cyber-enabled fraud: lookalike phishing driving customer account takeover</td><td>sandlinebank-verify-login.example</td><td class="num">50%</td><td class="num">USD 285K</td><td class="num">USD 950K</td></tr><tr><td>Compromised employee credentials linked to anomalous payment</td><td>h.farouk44@sandlinebank.example</td><td class="num">50%</td><td class="num">USD 160K</td><td class="num">USD 320K</td></tr><tr><td>Bot-driven account takeover on a customer channel</td><td>Internet &amp; mobile banking</td><td class="num">50%</td><td class="num">USD 190K</td><td class="num">USD 570K</td></tr><tr><td>Researcher-reported flaw already being probed by attackers</td><td>Internet &amp; mobile banking</td><td class="num">25%</td><td class="num">USD 1.2M</td><td class="num">USD 3.6M</td></tr><tr><td>Sector-targeted vulnerability present in our estate</td><td>CVE-2023-4966 on Internet banking gateway (Citrix ADC)</td><td class="num">25%</td><td class="num">USD 1.2M</td><td class="num">USD 3.6M</td></tr><tr><td>Privileged account takeover risk</td><td>o.costa1@sandlinebank.example</td><td class="num">23%</td><td class="num">USD 1.7M</td><td class="num">USD 6.7M</td></tr><tr><td>Blind spot: vulnerable asset without EDR</td><td>Server 059 - Finance ERP</td><td class="num">22%</td><td class="num">USD 539K</td><td class="num">USD 2.2M</td></tr><tr><td>Privileged account takeover risk</td><td>y.okafor7@sandlinebank.example</td><td class="num">22%</td><td class="num">USD 1.6M</td><td class="num">USD 6.2M</td></tr><tr><td>Sensitive data flowing to unsanctioned GenAI</td><td>a.haddad0@sandlinebank.example</td><td class="num">21%</td><td class="num">USD 57K</td><td class="num">USD 311K</td></tr><tr><td>Threat-intelligence indicator sighted in our telemetry</td><td>update-sync-cdn.example on Workstation 0053</td><td class="num">21%</td><td class="num">USD 1.0M</td><td class="num">USD 3.0M</td></tr><tr><td>Blind spot: vulnerable asset without EDR</td><td>Server 048 - CRM</td><td class="num">21%</td><td class="num">USD 507K</td><td class="num">USD 2.0M</td></tr><tr><td>Blind spot: vulnerable asset without EDR</td><td>Server 006 - Collaboration</td><td class="num">21%</td><td class="num">USD 507K</td><td class="num">USD 2.0M</td></tr><tr><td>Active brand impersonation campaign</td><td>sandlinebank-verify-login.example</td><td class="num">21%</td><td class="num">USD 126K</td><td class="num">USD 503K</td></tr><tr><td>Sensitive data flowing to unsanctioned GenAI</td><td>y.shah37@sandlinebank.example</td><td class="num">19%</td><td class="num">USD 50K</td><td class="num">USD 276K</td></tr><tr><td>Phishing click followed by endpoint detection</td><td>p.khan23@sandlinebank.example</td><td class="num">18%</td><td class="num">USD 218K</td><td class="num">USD 1.3M</td></tr><tr><td>Ransomware blast radius: crown jewel without immutable backup</td><td>Server 010 - CRM</td><td class="num">18%</td><td class="num">USD 2.5M</td><td class="num">USD 15.3M</td></tr></tbody></table></div>
+<p class="small">Indicative FAIR-style range: likelihood (from LODESTAR score) x impact (vertical downtime cost, record cost and regulatory exposure). For prioritisation, not actuarial use.</p>
+
+
+<h2>Weakest controls</h2>
+<div class="wrap"><table><thead><tr><th>Control</th><th>Product</th><th class="num">Coverage</th><th class="num">Effectiveness</th><th>Status</th><th>Issues</th></tr></thead><tbody>
+<tr><td>AI Security &amp; Governance</td><td>Prompt Security</td><td class="num">56.4%</td><td class="num">72</td><td><span class="chip degraded">degraded</span></td><td class="small">AI inventory incomplete - discovery not enabled for 2 business units</td></tr><tr><td>Dynamic Application Security Testing</td><td>Invicti</td><td class="num">64.5%</td><td class="num">76.4</td><td><span class="chip degraded">degraded</span></td><td class="small">APIs not covered by authenticated scans</td></tr><tr><td>Data Loss Prevention</td><td>Microsoft Purview DLP</td><td class="num">85.2%</td><td class="num">79.5</td><td><span class="chip stale">stale</span></td><td class="small">Endpoint DLP policy sync failing on 9% of devices; ingestion dlp/mock stale: source data is 61h old (expected within 24h)</td></tr><tr><td>Bug Bounty &amp; Vulnerability Disclosure</td><td>HackerOne</td><td class="num">72.8%</td><td class="num">80</td><td><span class="chip healthy">healthy</span></td><td class="small">28% of internet-facing assets are not in programme scope; 1 report past first-response target</td></tr><tr><td>Static Application Security Testing</td><td>Checkmarx One</td><td class="num">74%</td><td class="num">81.7</td><td><span class="chip healthy">healthy</span></td><td class="small">11 repositories not onboarded to scanning</td></tr></tbody></table></div>
+
+<h2>Regulatory &amp; framework readiness</h2>
+<div class="wrap"><table><thead><tr><th>Framework</th><th class="num">Controls mapped</th><th class="num">At risk</th><th class="num">Attention</th><th class="num">Readiness</th></tr></thead><tbody>
+<tr><td>NIST CSF 2.0</td><td class="num">19</td><td class="num">8</td><td class="num">11</td><td class="num">43.2%</td></tr><tr><td>ISO/IEC 27001:2022</td><td class="num">18</td><td class="num">4</td><td class="num">13</td><td class="num">53.3%</td></tr><tr><td>PCI DSS v4.0.1</td><td class="num">14</td><td class="num">5</td><td class="num">9</td><td class="num">45.7%</td></tr></tbody></table></div>
+<p class="small">Applicable frameworks for Banking: NIST CSF 2.0 · ISO/IEC 27001:2022 · PCI DSS v4.0.1 · SWIFT CSCF v2026 · CBUAE Information Security Regulation · SAMA CSF · EU DORA</p>
+
+<h2>External reports &amp; intelligence</h2>
+<div class="grid2">
+<div><b>Bug bounty</b> - 10 open researcher report(s), 1 past response SLA.
+<ul><li><span class="chip sev-critical">critical</span> SSRF in partner API exposes cloud instance metadata credentials</li><li><span class="chip sev-high">high</span> IDOR exposes other customers&#39; statements via account id</li><li><span class="chip sev-high">high</span> Exposed admin panel on legacy staging host <span class="small">(asset not in CMDB)</span></li></ul></div>
+<div><b>Threat intelligence</b> - 20 advisories/indicators ingested, 2 relevant, 1 sighted in our telemetry.
+<ul><li><span class="chip">TLP:AMBER</span> TLP:AMBER - Active exploitation of CVE-2023-4966 against financial services organisations <span class="small">(National CERT advisory (e-mail))</span></li><li><span class="chip">TLP:AMBER</span> IOC from Sector ISAC (TAXII) sighted in our telemetry: Campaign targeting financial services sector: staged loader via fake software updates <span class="small">(Sector ISAC (TAXII))</span></li></ul></div>
+</div>
+<p class="small">TLP:RED material is never reproduced in reports; open the dashboard.</p>
+
+<h2>Fraud &amp; financial crime</h2>
+<div class="wrap"><table><thead><tr><th>Confirmed loss (30d)</th><th>Prevented (30d)</th><th class="num">Detected before loss</th><th class="num">Alert backlog</th><th class="num">Channels scored real-time</th></tr></thead><tbody>
+<tr><td class="num">USD 412,000</td><td class="num">USD 9,800,000</td><td class="num">94.4%</td><td class="num">31 h</td><td class="num">86.4%</td></tr>
+</tbody></table></div>
+<p class="small">Cyber-enabled fraud paths are listed with the attack paths above. Source: Feedzai.</p>
+
+<div class="grid2">
+<div><h2>Threat landscape</h2><ul><li>Payment fraud and SWIFT messaging abuse</li><li>Customer account takeover via phishing / lookalike domains</li><li>Ransomware against core banking</li><li>Insider data exfiltration</li><li>Third-party / fintech API abuse</li><li>{&#39;Cyber-enabled fraud&#39;: &#39;account takeover, mule networks and authorised-push-payment scams&#39;}</li></ul></div>
+<div><h2>Crown-jewel services</h2><ul><li>Core banking</li><li>SWIFT gateway</li><li>Cards &amp; payments switch</li><li>Internet &amp; mobile banking</li></ul></div>
+</div>
+
+<footer>
+Generated by LODESTAR on 2026-10-01 02:00:00+00:00 · data trust score 90.0 / 100 · CMDB match 99.9% · stale feeds: dlp.
+Scores use the explainable LODESTAR Risk Score (docs/SCORING_MODEL.md).
+</footer>
+</article>
+</body>
+</html>

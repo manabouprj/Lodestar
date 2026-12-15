@@ -29,8 +29,19 @@ Day-one setup is in [QUICKSTART.md](QUICKSTART.md).
 * Sizing: 2 vCPU and 4 GB RAM handle several organisations with 10,000+ open findings each.
   SQLite is the right store up to that scale on one node. Beyond it, for several API replicas, or
   on a network file share (Azure Files, EFS: SQLite locking is not safe there), set
-  `LODESTAR_DATABASE_URL` to PostgreSQL. Cloud templates: [DEPLOY_AZURE.md](DEPLOY_AZURE.md) and
-  [DEPLOY_AWS.md](DEPLOY_AWS.md).
+  `LODESTAR_DATABASE_URL` to PostgreSQL. Cloud templates: [DEPLOY_AZURE.md](DEPLOY_AZURE.md),
+  [DEPLOY_AWS.md](DEPLOY_AWS.md), [DEPLOY_GCP.md](DEPLOY_GCP.md) and
+  [DEPLOY_KUBERNETES.md](DEPLOY_KUBERNETES.md).
+
+### Several replicas on one host (cloud simulation)
+
+`deploy/compose/cloud-sim.sh up` runs the cloud shape on one machine with fictional data: PostgreSQL,
+S3-compatible object storage (SeaweedFS) seeded with exports, two API replicas behind an nginx gateway with a
+sign-in rate limit, and the scheduler. Secrets are generated into `deploy/compose/.secrets/` (git-ignored) and
+mounted as files. The script ends with a smoke test (health, RBAC, signed webhooks, reports published to the
+bucket, sign-in throttling, non-root read-only containers, no secrets in the environment);
+`cloud-sim.sh test` runs it again and `cloud-sim.sh down` removes everything. Use it to try an upgrade or a
+configuration change before it reaches a cloud.
 
 ## Access
 

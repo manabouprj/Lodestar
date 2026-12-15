@@ -17,6 +17,9 @@
 6. **Phase-gated.** Agents declare a deployment phase; the orchestrator only runs what the
    configured phase allows.
 
+Deployment designs for each cloud (high- and low-level diagrams with Azure and AWS icons, Google Cloud,
+Kubernetes and the key request flows) are in [architecture/ARCHITECTURE_ANY_CLOUD.md](architecture/ARCHITECTURE_ANY_CLOUD.md).
+
 ## Components
 
 <picture>

@@ -7,7 +7,6 @@ and fake-gcs-server; see .github/workflows/ci.yml and deploy/compose/docker-comp
   LODESTAR_TEST_AZ_URL=az://devstoreaccount1/lodestar-test/drops   + AZURE_STORAGE_CONNECTION_STRING
   LODESTAR_TEST_GS_URL=gs://lodestar-test/drops      + STORAGE_EMULATOR_HOST
 """
-import json
 import os
 import time
 import uuid
@@ -66,8 +65,7 @@ class _MemStore(objstore.ObjectStore):
 
 
 def test_file_drop_reads_newest_settled_object_from_a_bucket(monkeypatch):
-    from lodestar.agents.connectors.adapters import build_adapter
-    from lodestar.agents.connectors.adapters import file_drop
+    from lodestar.agents.connectors.adapters import build_adapter, file_drop
     now = datetime.now(timezone.utc)
     old = "rule_issue,risk,device\nStale rule,5,fw-09\n"
     mem = _MemStore({"2026-09-01.csv": (old.encode(), now - timedelta(days=1)),
@@ -204,8 +202,9 @@ def test_api_key_guessing_is_throttled(auth_client):
 
 
 def test_throttle_window_slides(monkeypatch):
-    from lodestar.api.throttle import AuthThrottle
     from fastapi import HTTPException
+
+    from lodestar.api.throttle import AuthThrottle
     t, clock = AuthThrottle(), [1000.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setenv("LODESTAR_AUTH_MAX_FAILURES", "2")

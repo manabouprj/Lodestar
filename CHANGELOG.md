@@ -3,6 +3,54 @@
 All notable changes to LODESTAR. Versions follow [semantic versioning](https://semver.org/); each release is a
 tag on `main`.
 
+## 2.5.0 - 2026-12-15
+
+Runs on any cloud. Findings of the design and security review are in `docs/SECURITY_REVIEW_2.5.md`.
+
+### Added
+
+* **Object storage for file drops and reports** (`lodestar/objstore.py`): `file://`, `s3://` (and any
+  S3-compatible store with `LODESTAR_S3_ENDPOINT_URL`), `az://` and `gs://`, signed in with the platform's
+  workload identity. `file_drop` sources read `LODESTAR_DROP_URL`; reports are copied to
+  `LODESTAR_REPORTS_URL` (`reporting.publish_url`), so stateless containers keep them.
+* **Secrets from files**: `NAME_FILE=/path`, or every file in `LODESTAR_SECRETS_DIR` (Kubernetes Secret and
+  CSI volumes, Container Apps secret volumes, Cloud Run secret mounts, Compose secrets).
+* **Google Cloud** (`deploy/gcp`, Terraform): Cloud Run service and a scheduled Cloud Run job, Cloud SQL on
+  a private IP, Cloud Storage, Secret Manager, optional HTTPS load balancer with Cloud Armor.
+  Guide: `docs/DEPLOY_GCP.md`.
+* **Helm chart for any Kubernetes** (`deploy/kubernetes/helm/lodestar`) with values for AKS, EKS, GKE and
+  on-premises clusters; passes the restricted Pod Security Standard. Guide: `docs/DEPLOY_KUBERNETES.md`.
+* **Claude on Google Vertex AI** (`llm.provider: vertex`).
+* **Sign-in throttling**: an address is locked out after `LODESTAR_AUTH_MAX_FAILURES` (10) failed key
+  attempts in `LODESTAR_AUTH_WINDOW_SECONDS` (300); failed sign-ins are audited.
+* **Cloud simulation** (`deploy/compose/cloud-sim.sh`): PostgreSQL, S3-compatible storage and two API
+  replicas behind a rate-limiting gateway on one machine, with a 16-point smoke test.
+* `lodestar seed-drops` writes a fictional organisation's exports to any drop location.
+* `deploy/sql/least-privilege.sql` creates a database login that owns only the LODESTAR schema.
+* Architecture: high- and low-level designs with Azure and AWS icons, Google Cloud, Kubernetes and flow
+  diagrams in `docs/architecture/ARCHITECTURE_ANY_CLOUD.md` (pictures redrawn with `docs/architecture/draw.py`).
+
+### Changed
+
+* **Azure**: Container Apps and PostgreSQL now run in a VNet, the database has no public endpoint and
+  requires TLS 1.2, a storage account holds drops and reports, secrets are mounted as files, and
+  `ALLOWED_CIDRS` / `STORAGE_IPS` restrict who reaches the API and the storage. Existing 2.4 deployments are
+  detected and kept on public networking until moved (see `docs/DEPLOY_AZURE.md`).
+* **AWS**: AWS WAF on the load balancer (`EnableWaf`), an S3 bucket for drops and reports, a read-only root
+  filesystem (ECS Exec only with `EnableEcsExec`), and the Bedrock permission limited to the stack's region.
+* Reports are written to `LODESTAR_REPORTS_DIR` (`/tmp/reports` in the cloud templates).
+
+### Fixed
+
+* **The Azure database accepted connections from any Azure customer's addresses** (the
+  `AllowAzureServices` rule), protected only by its password.
+* **API keys could be guessed at network speed**: no lockout or rate limit anywhere.
+* File drops and reports in the cloud templates lived on the container's disk, which exporters cannot reach
+  and restarts erase.
+* `.env` values kept inline comments (`KEY=value  # note` gave `value  # note`).
+* `security.secure_cookies: "false"` from an environment variable was read as true.
+* Reports failed to render when a fraud KPI was missing.
+
 ## 2.4.0 - 2026-12-14
 
 ### Added

@@ -2,6 +2,7 @@
 # Deploy LODESTAR to AWS ECS Fargate. Needs: aws CLI v2 (logged in), docker, an existing VPC.
 #   AWS_REGION=me-central-1 VPC=vpc-... PUBLIC_SUBNETS=subnet-a,subnet-b PRIVATE_SUBNETS=subnet-c,subnet-d \
 #   CERT_ARN=arn:aws:acm:... PUBLIC_URL=https://lodestar.example.com ./deploy/aws/deploy.sh
+#   Optional: ALLOWED_CIDR=203.0.113.0/24  ENABLE_WAF=false  ECS_EXEC=true (for a support session; makes the root filesystem writable)
 # Re-running keeps the generated secrets unless ROTATE=1.
 set -euo pipefail
 : "${AWS_REGION:?set AWS_REGION}"; : "${VPC:?set VPC}"; : "${PUBLIC_SUBNETS:?}"; : "${PRIVATE_SUBNETS:?}"
@@ -53,7 +54,7 @@ aws cloudformation deploy --stack-name "$NAME" --template-file "$HERE/lodestar.y
   Name="$NAME" ContainerImage="$REPO:$TAG" VpcId="$VPC" PublicSubnetIds="$PUBLIC_SUBNETS" \
   PrivateSubnetIds="$PRIVATE_SUBNETS" CertificateArn="$CERT_ARN" PublicUrl="$PUBLIC_URL" \
   AppSecretArn="$SECRET_ARN" LlmProvider="$PROVIDER" AssignPublicIp="${ASSIGN_PUBLIC_IP:-DISABLED}" \
-  AllowedCidr="${ALLOWED_CIDR:-0.0.0.0/0}"
+  AllowedCidr="${ALLOWED_CIDR:-0.0.0.0/0}" EnableWaf="${ENABLE_WAF:-true}" EnableEcsExec="${ECS_EXEC:-false}"
 aws cloudformation describe-stacks --stack-name "$NAME" --query "Stacks[0].Outputs" --output table
 echo "API keys: aws secretsmanager get-secret-value --secret-id $SECRET_NAME --query SecretString --output text"
 echo "Next: docs/DEPLOY_AWS.md, section 'After the first deployment'."
