@@ -250,7 +250,9 @@ teams start with the first:
 
 `lodestar init --siem <sentinel|splunk|qradar|elastic|sumologic|google_secops>` writes ready-made,
 least-privilege queries for each domain. **[docs/SIEM_INTEGRATION.md](docs/SIEM_INTEGRATION.md)** has the
-permissions, setup, field mapping, hunting and limits for each platform.
+permissions, setup, field mapping, hunting and limits for each platform. For a large SIEM (hundreds of
+thousands of alerts a day), **[docs/SIEM_AT_SCALE.md](docs/SIEM_AT_SCALE.md)** describes the alert-intake
+adapters: grouped pulls or a queue, OCSF, privacy and flat AI cost.
 
 ### Control domains and example products
 
@@ -386,6 +388,7 @@ only sees aggregates. See [docs/SECURITY.md](docs/SECURITY.md).
 | [INGESTION_OPERATIONS.md](docs/INGESTION_OPERATIONS.md) | Ingestion cadence per domain, the sanity test, continuous validation, alerts and metrics |
 | [MCP.md](docs/MCP.md) | The LODESTAR MCP server for AI assistants and agents, and the vendor MCP adapter |
 | [SIEM_INTEGRATION.md](docs/SIEM_INTEGRATION.md) | **Supported SIEM platforms**: Sentinel, Splunk, QRadar, Elastic / OpenSearch / Wazuh, Sumo Logic, Google SecOps, MERIDIAN and any other SIEM; permissions, setup, hunting, limits |
+| [SIEM_AT_SCALE.md](docs/SIEM_AT_SCALE.md) | **Large SIEMs**: alerts, incidents and summaries in, raw logs stay; grouped Sentinel and Splunk pulls, Event Hubs / Kafka / Kinesis / object-storage queue, OCSF, de-duplication, NESA and PDPL, flat token cost |
 | [CONNECTOR_GUIDE.md](docs/CONNECTOR_GUIDE.md) | Connecting products |
 | [AGENT_CATALOG.md](docs/AGENT_CATALOG.md) | Every agent, rule and industry profile |
 | [PEER_REVIEW.md](docs/PEER_REVIEW.md) | Review findings, fixes and open items |

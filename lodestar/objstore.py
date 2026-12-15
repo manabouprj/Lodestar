@@ -55,7 +55,9 @@ class ObjectStore:
     """list / read / write under one prefix."""
     url: str
 
-    def list(self, patterns: Iterable[str] = ("*",)) -> list[Obj]:
+    def list(self, patterns: Iterable[str] = ("*",), recursive: bool = False) -> list[Obj]:
+        """Objects directly under the prefix whose name matches a pattern. recursive=True also lists sub-folders
+        (y=/m=/d=/h= export layouts); the pattern then applies to the last path segment."""
         raise NotImplementedError
 
     def read(self, key: str) -> bytes:
@@ -85,15 +87,16 @@ class LocalStore(ObjectStore):
     def exists(self) -> bool:
         return self.folder.is_dir()
 
-    def list(self, patterns: Iterable[str] = ("*",)) -> list[Obj]:
+    def list(self, patterns: Iterable[str] = ("*",), recursive: bool = False) -> list[Obj]:
         if not self.folder.is_dir():
             raise FileNotFoundError(f"folder not found: {self.folder}")
         pats = list(patterns)
         out = []
-        for p in self.folder.iterdir():
+        for p in (self.folder.rglob("*") if recursive else self.folder.iterdir()):
             if p.is_file() and _match(p.name, pats):
                 st = p.stat()
-                out.append(Obj(key=p.name, name=p.name, modified=datetime.fromtimestamp(st.st_mtime, tz=timezone.utc),
+                rel = p.relative_to(self.folder).as_posix()
+                out.append(Obj(key=rel, name=rel, modified=datetime.fromtimestamp(st.st_mtime, tz=timezone.utc),
                                size=st.st_size))
         return out
 
@@ -129,12 +132,12 @@ class S3Store(ObjectStore):
                                    config=Config(retries={"max_attempts": 5, "mode": "standard"},
                                                  s3={"addressing_style": "path" if endpoint else "auto"}))
 
-    def list(self, patterns: Iterable[str] = ("*",)) -> list[Obj]:
+    def list(self, patterns: Iterable[str] = ("*",), recursive: bool = False) -> list[Obj]:
         pats, out = list(patterns), []
         for page in self.client.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=self.prefix):
             for o in page.get("Contents") or []:
                 rel = o["Key"][len(self.prefix):]
-                if not rel or "/" in rel or not _match(rel, pats):     # this "folder" only, like a local folder
+                if not rel or (not recursive and "/" in rel) or not _match(rel.rsplit("/", 1)[-1], pats):
                     continue
                 out.append(Obj(key=o["Key"], name=rel, modified=o["LastModified"].astimezone(timezone.utc), size=o["Size"]))
         return out
@@ -165,11 +168,11 @@ class AzureBlobStore(ObjectStore):
             self.client = ContainerClient(f"https://{account}.blob.core.windows.net", container_name=container,
                                           credential=DefaultAzureCredential())
 
-    def list(self, patterns: Iterable[str] = ("*",)) -> list[Obj]:
+    def list(self, patterns: Iterable[str] = ("*",), recursive: bool = False) -> list[Obj]:
         pats, out = list(patterns), []
         for b in self.client.list_blobs(name_starts_with=self.prefix or None):
             rel = b.name[len(self.prefix):]
-            if not rel or "/" in rel or not _match(rel, pats):
+            if not rel or (not recursive and "/" in rel) or not _match(rel.rsplit("/", 1)[-1], pats):
                 continue
             out.append(Obj(key=b.name, name=rel, modified=b.last_modified.astimezone(timezone.utc), size=b.size))
         return out
@@ -201,11 +204,11 @@ class GCSStore(ObjectStore):
         self.bucket = client.bucket(bucket)
         self._client = client
 
-    def list(self, patterns: Iterable[str] = ("*",)) -> list[Obj]:
+    def list(self, patterns: Iterable[str] = ("*",), recursive: bool = False) -> list[Obj]:
         pats, out = list(patterns), []
         for b in self._client.list_blobs(self.bucket, prefix=self.prefix or None):
             rel = b.name[len(self.prefix):]
-            if not rel or "/" in rel or not _match(rel, pats):
+            if not rel or (not recursive and "/" in rel) or not _match(rel.rsplit("/", 1)[-1], pats):
                 continue
             out.append(Obj(key=b.name, name=rel, modified=b.updated.astimezone(timezone.utc), size=int(b.size or 0)))
         return out

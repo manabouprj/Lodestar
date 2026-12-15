@@ -28,6 +28,8 @@ vertex = ["anthropic[vertex]>=2.20,<3"]
 aws = ["boto3>=1.34"]
 azure = ["azure-storage-blob>=12.20", "azure-identity>=1.17"]
 gcp = ["google-cloud-storage>=2.16"]
+# SIEM alert queues for siem_queue: Kafka and Azure Event Hubs (Kafka endpoint), Amazon Kinesis
+siem = ["confluent-kafka>=2.4", "boto3>=1.34"]
 # everything a cloud container needs, for any cloud
 cloud = ["lodestar-security[postgres,foundry,bedrock,vertex,aws,azure,gcp]"]
 

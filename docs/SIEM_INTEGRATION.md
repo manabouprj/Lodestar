@@ -21,6 +21,8 @@ and how to set it up, test it and hunt threat-intelligence indicators in it.
 | **MERIDIAN** (SIEM-less, sibling product) | `webhook` | MERIDIAN pushes its cases and SOC health to a signed webhook | Per-organisation webhook secret | Push | MERIDIAN hunts itself; cases arrive as SOC findings | SOC | Native |
 | **Any other SIEM**: LogRhythm, Exabeam, Securonix, FortiSIEM, Rapid7 InsightIDR, OpenText ArcSight, CrowdStrike Falcon Next-Gen SIEM, Datadog, Graylog ... | `http_json` / `webhook` / `file_drop` | The product's REST/JSON read API, a SOAR playbook that pushes to the signed webhook, or a scheduled export | A read-only API user | Yes (`http_json` with a placeholder) | No | `_generic` | Generic |
 
+**Large SIEMs.** The adapters above run one query per domain and turn each returned row into a finding. For an enterprise SIEM with hundreds of thousands of alerts a day, use the alert-intake adapters instead: `sentinel_alerts` and `splunk_alerts` group alerts by rule, asset and user inside the SIEM and return at most a fixed number of groups, and `siem_queue` reads alerts the SIEM pushes to Event Hubs, Kafka, Kinesis or object storage. Raw logs stay in the SIEM, records are mapped to OCSF, personal data is minimised and AI token cost stays flat as volume grows. See **[SIEM_AT_SCALE.md](SIEM_AT_SCALE.md)**.
+
 **What "Native" means.** Every native adapter is covered by contract tests against recorded responses
 in the shape the vendor documents (`tests/test_contracts.py`, `tests/test_siem_platforms.py`). That
 pins the request each adapter sends and how it maps the reply. It does not replace a test on your own

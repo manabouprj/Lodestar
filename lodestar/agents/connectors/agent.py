@@ -134,6 +134,8 @@ class ConnectorAgent(BaseAgent):
             no_data = r.health is None and not r.findings
             status = "no_data" if no_data else ("ok" if getattr(r, "complete", True) else "partial")
             sources[key] = {**base, "status": status, "items": len(r.findings), "warnings": r.warnings[:10]}
+            if getattr(r, "stats", None):
+                sources[key]["stats"] = r.stats
             if r.health is not None:
                 sources[key]["health"] = {"coverage_pct": r.health.coverage_pct,
                                           "data_freshness_hours": r.health.data_freshness_hours}

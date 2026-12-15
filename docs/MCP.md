@@ -110,6 +110,7 @@ All tools are annotated `readOnlyHint: true, destructiveHint: false`. Most also 
 | `get_attack_paths` | analyst | Correlated attack paths with narrative, MITRE techniques and the recommended action |
 | `get_controls` | analyst | Effectiveness, coverage, data age, drift and issues per control |
 | `get_ingestion_health` | analyst | Per-source ingestion state and checks ([INGESTION_OPERATIONS.md](INGESTION_OPERATIONS.md)) |
+| `get_siem_intake` | analyst | SIEM intake per SIEM source: records read, alert groups, findings, reduction, groups over budget, bytes and estimated tokens, queue lag ([SIEM_AT_SCALE.md](SIEM_AT_SCALE.md)) |
 | `check_ingestion` | ciso | Runs the ingestion sanity test **now** (a live, read-only fetch from the vendor APIs). At most once per 5 minutes per organisation |
 
 A call above your role returns a tool error such as `this tool requires role 'analyst' (you are 'exec')`.

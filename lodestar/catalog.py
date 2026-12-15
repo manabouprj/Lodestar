@@ -28,7 +28,8 @@ ORCH = {"name": "Orchestrator", "phase": 0, "kind": "core",
         "description": "Builds the phase-appropriate pipeline, runs agents with failure isolation, persists results and audit."}
 
 
-SIEM_ADAPTERS = ("sentinel", "splunk", "qradar", "elastic", "sumologic", "google_secops")   # usable by every connector
+SIEM_ADAPTERS = ("sentinel", "splunk", "qradar", "elastic", "sumologic", "google_secops",
+                 "sentinel_alerts", "splunk_alerts", "siem_queue")   # usable by every connector
 
 
 def agent_catalog() -> list[dict]:
