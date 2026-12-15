@@ -18,6 +18,7 @@ class AdapterResult:
     warnings: list[str] = field(default_factory=list)
     cursor: Optional[str] = None        # new sync position (incremental adapters); stored only after success
     complete: bool = True               # False when the pull was cut short (page cap, partial file): never resolve on it
+    stats: dict[str, Any] = field(default_factory=dict)   # intake statistics (SIEM adapters: records in, groups, lag ...)
 
 
 class Adapter:

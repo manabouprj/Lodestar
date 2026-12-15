@@ -6,6 +6,7 @@
 HLD = what runs where and who talks to whom. LLD = subnets, identities, ports, secrets, storage prefixes and
 the application modules inside the containers. Azure icons for Azure, AWS icons for AWS, so each cloud team
 reads its own vocabulary. The Google Cloud and Kubernetes layouts are in ARCHITECTURE_ANY_CLOUD.md (Mermaid).
+SIEM at scale (siem-hld.png, siem-flow.png) is explained in docs/SIEM_AT_SCALE.md.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from diagrams import Cluster, Diagram, Edge
+from diagrams.aws.analytics import KinesisDataStreams
 from diagrams.aws.compute import ECR, ElasticContainerServiceService, Fargate
 from diagrams.aws.database import RDSPostgresqlInstance
 from diagrams.aws.general import Users as AwsUsers
@@ -21,6 +23,7 @@ from diagrams.aws.ml import Bedrock
 from diagrams.aws.network import ALB, NATGateway, Route53
 from diagrams.aws.security import ACM, KMS, WAF, IAMRole, SecretsManager
 from diagrams.aws.storage import SimpleStorageServiceS3Bucket
+from diagrams.azure.analytics import EventHubs
 from diagrams.azure.compute import ContainerApps, ContainerRegistries
 from diagrams.azure.database import DatabaseForPostgresqlServers
 from diagrams.azure.identity import ActiveDirectory, EntraManagedIdentities
@@ -30,6 +33,9 @@ from diagrams.azure.network import DNSPrivateZones
 from diagrams.azure.security import KeyVaults, Sentinel
 from diagrams.azure.storage import BlobStorage
 from diagrams.onprem.client import Users
+from diagrams.onprem.monitoring import Splunk
+from diagrams.onprem.queue import Kafka
+from diagrams.programming.flowchart import Database, Decision, Document, PredefinedProcess, StoredData
 from diagrams.programming.framework import FastAPI
 from diagrams.programming.language import Python
 from diagrams.saas.chat import Slack, Teams
@@ -312,9 +318,86 @@ def azure_lld() -> None:
         api_app >> label("console + system logs", style="dotted") >> logs
 
 
+# ---------------------------------------------------------------------------------------------- SIEM at scale
+def siem_hld() -> None:
+    """Large SIEM: logs stay in the SIEM; alerts, incidents and summaries come to LODESTAR by pull or by queue."""
+    with Diagram(
+        "LODESTAR with a large SIEM - alerts in, raw logs stay",
+        filename=str(OUT / "siem-hld"),
+        show=False,
+        direction="LR",
+        outformat="png",
+        graph_attr=GRAPH,
+        node_attr=NODE,
+        edge_attr=EDGE,
+    ):
+        analysts = Users("SOC analysts")
+        with Cluster("SIEM trust boundary (logs never leave)", graph_attr=SEC):
+            logs = Database("Raw log tables\n(TBs / day)")
+            rules = PredefinedProcess("Analytics rules /\ncorrelation searches")
+            with Cluster("Microsoft Sentinel", graph_attr=NET):
+                sentinel = Sentinel("SecurityAlert\nSecurityIncident\nUsage")
+            with Cluster("Splunk Enterprise Security", graph_attr=NET):
+                splunk = Splunk("notable index\n(`notable` macro)")
+            logs >> label("detect") >> rules
+            rules >> sentinel
+            rules >> splunk
+        with Cluster("Push path (optional, high volume)", graph_attr=DATA):
+            eh = EventHubs("Event Hubs\n(Kafka endpoint)")
+            kafka = Kafka("Kafka")
+            kinesis = KinesisDataStreams("Kinesis")
+            drop = BlobStorage("Object storage\n(data export)")
+        with Cluster("LODESTAR (read only)", graph_attr=APP):
+            pull = Python("sentinel_alerts\nsplunk_alerts\n(snapshot)")
+            queue = Python("siem_queue\n(incremental)")
+            pipe = PredefinedProcess("OCSF -> privacy ->\ngroup + dedup -> budget")
+            agents = Python("Agents: rank,\ncorrelate, decide")
+            out = FastAPI("Dashboard, reports,\nMCP get_siem_intake")
+        sentinel >> label("KQL summarize\n<= max_groups rows", "#2e86c1") >> pull
+        splunk >> label("SPL stats\n<= max_groups rows", "#2e86c1") >> pull
+        sentinel >> label("export rule /\nLogic App", "#b9770e", "dashed") >> eh
+        sentinel >> label("data export", "#b9770e", "dashed") >> drop
+        splunk >> label("alert action / HEC", "#b9770e", "dashed") >> kafka
+        splunk >> label("alert action", "#b9770e", "dashed") >> kinesis
+        [eh, kafka, kinesis, drop] >> label("alerts only", "#b9770e") >> queue
+        [pull, queue] >> pipe >> label("<= max_groups\nfindings per source") >> agents >> out
+        out >> label("finding links\nopen the SIEM", "#c0392b", "dashed") >> analysts
+        analysts >> label("raw evidence", "#c0392b", "dashed") >> sentinel
+
+
+def siem_flow() -> None:
+    """What happens to volume at each step, and where the data stays."""
+    with Diagram(
+        "SIEM intake data flow - volume and data residency",
+        filename=str(OUT / "siem-flow"),
+        show=False,
+        direction="LR",
+        outformat="png",
+        graph_attr=GRAPH,
+        node_attr=NODE,
+        edge_attr=EDGE,
+    ):
+        with Cluster("Inside the SIEM (its region, e.g. UAE North; stays there)", graph_attr=SEC):
+            raw = Database("Raw events\nbillions / day")
+            alerts = Document("Alerts\n10k - 1M / day")
+            agg = Decision("Summarize by\nrule, asset, user\n(rolling window)")
+            raw >> label("rules") >> alerts >> agg
+        with Cluster("Crosses the network", graph_attr=DATA):
+            rows = StoredData("<= max_groups + 1\ngrouped rows\n+ 1 summary row")
+        with Cluster("LODESTAR", graph_attr=APP):
+            ocsf = PredefinedProcess("OCSF 1.3\nDetection 2004 /\nIncident 2005")
+            priv = PredefinedProcess("Allow-list,\ncut free text,\npseudonymise users")
+            grp = PredefinedProcess("De-duplicate (latest\nstate per alert id),\ngroup, rank, budget")
+            findings = Document("Findings with counts,\nsample ids, SIEM links")
+            llm = CognitiveServices("Narrative LLM:\naggregated facts only\n(flat token cost)")
+        agg >> rows >> ocsf >> priv >> grp >> findings >> llm
+
+
 if __name__ == "__main__":
     azure_hld()
     aws_hld()
     aws_lld()
     azure_lld()
+    siem_hld()
+    siem_flow()
     print("wrote", ", ".join(sorted(p.name for p in OUT.glob("*.png"))))

@@ -3,6 +3,34 @@
 All notable changes to LODESTAR. Versions follow [semantic versioning](https://semver.org/); each release is a
 tag on `main`.
 
+## Unreleased
+
+Large SIEMs: LODESTAR takes alerts, incidents and summaries; the raw logs stay in the SIEM.
+Design and operations in `docs/SIEM_AT_SCALE.md`.
+
+### Added
+
+* **SIEM alert-intake adapters**: `sentinel_alerts` (grouped `SecurityAlert` or open `SecurityIncident`
+  through the Azure Monitor Logs query API) and `splunk_alerts` (grouped ES notables through the REST export).
+  The SIEM groups alerts by rule, asset and user and returns at most `max_groups + 1` rows; a capped or
+  `PartialError` reply marks the pull incomplete so the lifecycle resolves nothing. A summary query per run
+  adds SIEM health KPIs (ingest, alerts, open incidents, silent sources).
+* **`siem_queue` adapter**: reads alerts the SIEM pushes to Kafka, Azure Event Hubs (Kafka endpoint), Amazon
+  Kinesis or object storage, incrementally, keeping its own position, carrying open groups between runs,
+  dropping re-deliveries and closing groups quiet for `window_hours`. Measures queue lag.
+* **`lodestar/siem/`**: OCSF 1.3 mapping (Detection Finding, Incident Finding), allow-list privacy filter
+  with keyed pseudonymisation of users, de-duplication and grouping, budget ranking, intake statistics.
+  Raw log records are refused.
+* **Ingestion health** `intake` check and `max_lag_messages` / `max_lag_minutes` expectations; MCP tool
+  `get_siem_intake`; CLI `lodestar siem-simulate` to size the intake on synthetic data.
+* **Diagrams** `docs/architecture/siem-hld.png` and `siem-flow.png`.
+* Optional extra `siem` (`confluent-kafka`, `boto3`).
+
+### Changed
+
+* Object storage listing can recurse into dated folders (`y=/m=/d=/h=`); local keys are relative paths.
+* The Entra token helper accepts a sovereign-cloud `authority`.
+
 ## 2.5.0 - 2026-12-15
 
 Runs on any cloud. Findings of the design and security review are in `docs/SECURITY_REVIEW_2.5.md`.

@@ -14,6 +14,7 @@ from .mock import MockAdapter
 from .ms_graph_security import MsGraphSecurityAdapter
 from .qradar import QRadarAdapter
 from .siem import SentinelQueryAdapter, SplunkSearchAdapter
+from .siem_alerts import SentinelAlertsAdapter, SiemQueueAdapter, SplunkAlertsAdapter
 from .sumologic import SumoLogicAdapter
 from .taxii import TaxiiAdapter
 from .tenable_vm import TenableVmAdapter
@@ -24,7 +25,8 @@ REGISTRY: dict[str, type[Adapter]] = {
                         EntraIdentityProtectionAdapter, TenableVmAdapter,
                         HackerOneAdapter, TaxiiAdapter, MispAdapter, CsafAdapter, MailboxAdapter,
                         SentinelQueryAdapter, SplunkSearchAdapter, QRadarAdapter, ElasticAdapter, SumoLogicAdapter,
-                        GoogleSecOpsAdapter, HttpJsonAdapter, McpClientAdapter)
+                        GoogleSecOpsAdapter, HttpJsonAdapter, McpClientAdapter,
+                        SentinelAlertsAdapter, SplunkAlertsAdapter, SiemQueueAdapter)
 }
 
 

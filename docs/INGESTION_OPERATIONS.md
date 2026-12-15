@@ -158,6 +158,8 @@ connectors:
 | `volume_drop_pct` | 80 | Snapshot sources: a pull this much below the median of recent pulls is a `volume_drop` |
 | `volume_spike_x` | 5 | Snapshot sources: a pull this many times the median is a `volume_spike` |
 | `baseline_runs` | 14 | Recent successful pulls in the volume baseline. At least 5 pulls are needed, and a median of at least 10 items |
+| `max_lag_messages` | off | SIEM queue sources (`siem_queue`): messages still waiting after a run. More: WARN, source `degraded`. See [SIEM_AT_SCALE.md](SIEM_AT_SCALE.md) |
+| `max_lag_minutes` | off | SIEM queue sources: how far behind the newest record a run ended. More: WARN, source `degraded` |
 
 `lodestar validate` rejects unknown `expect` keys.
 

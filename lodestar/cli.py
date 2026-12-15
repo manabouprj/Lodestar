@@ -602,6 +602,29 @@ def cmd_agents(args) -> int:
     return 0
 
 
+def cmd_siem_simulate(args) -> int:
+    """Size the SIEM intake on synthetic data: what the SIEM keeps, what crosses the network, what the agents read."""
+    import json
+
+    from .models import Domain
+    from .siem import synthetic as S
+    from .siem.pipeline import process
+    print(f"{'alerts in window':>17} {'alert row bytes':>16} {'rows from SIEM':>15} {'findings':>9} {'bytes out':>10} "
+          f"{'est. tokens':>12} {'reduction':>10}")
+    for n in args.alerts:
+        alerts = S.sentinel_alerts(n, hosts=max(50, n // 20), users=max(40, n // 25))
+        raw = sum(len(json.dumps(a)) for a in alerts)
+        rows = S.aggregate_sentinel(alerts, limit=args.max_groups + 1)
+        b = process(rows, domain=Domain("edr"), product="Microsoft Sentinel", platform="Microsoft Sentinel",
+                    fmt="sentinel_alert_group", settings={"max_groups": args.max_groups})
+        st = b.stats
+        print(f"{n:>17,} {raw:>16,} {len(rows):>15,} {st['groups_emitted']:>9,} {st['bytes_out']:>10,} "
+              f"{st['est_tokens']:>12,} {str(st['reduction_x']) + 'x':>10}")
+    print("\nSynthetic data only. Raw log volume never reaches LODESTAR: the SIEM aggregates its alert table and "
+          "returns at most max_groups + 1 rows (docs/SIEM_AT_SCALE.md).")
+    return 0
+
+
 def main(argv=None) -> int:
     from .config import load_secret_files
     from .ops import configure_logging
@@ -668,5 +691,9 @@ def main(argv=None) -> int:
     mc = sub.add_parser("mcp", help="MCP server over stdio for a local AI client (network clients use /mcp/ on the API)")
     mc.add_argument("--role", default="analyst", choices=["exec", "analyst", "ciso"]); mc.add_argument("--org")
     mc.set_defaults(fn=cmd_mcp, phase=None, dataset=None)
+    ss = sub.add_parser("siem-simulate", help="size the SIEM alert intake on synthetic data (nothing is contacted)")
+    ss.add_argument("--alerts", type=int, nargs="+", default=[1_000, 10_000, 100_000])
+    ss.add_argument("--max-groups", type=int, default=500)
+    ss.set_defaults(fn=cmd_siem_simulate)
     args = p.parse_args(argv)
     return args.fn(args)

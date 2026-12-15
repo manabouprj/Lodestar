@@ -16,7 +16,7 @@ Approvals and decisions stay in the dashboard / chat with a named human. Data to
 Tools (minimum role)
   whoami, list_organisations, get_overview, get_kris, list_decisions        exec
   get_priorities, search_findings, get_finding, get_attack_paths,
-  get_controls, get_ingestion_health                                         analyst
+  get_controls, get_ingestion_health, get_siem_intake                        analyst
   check_ingestion   live read-only fetch from the vendor APIs (rate-limited)  ciso
 
 Content from security tools is untrusted: titles and descriptions can contain attacker-controlled text.
@@ -254,6 +254,23 @@ def build_server(hub: Hub) -> MCPServer:
                if not only_problems or v.get("state") not in ("healthy", "awaiting_data")}
         return {"org": key, "generated_at": r.generated_at.isoformat(), "states": ing.get("states", {}),
                 "healthy_pct": ing.get("healthy_pct"), "transitions": ing.get("transitions", []), "sources": src}
+
+    @srv.tool(annotations=RO, structured_output=True)
+    def get_siem_intake(org: str | None = None) -> dict[str, Any]:
+        """SIEM intake from the latest run, per SIEM source (sentinel_alerts, splunk_alerts, siem_queue): SIEM
+        records read, alert groups, findings passed to the agents, reduction, groups over budget, bytes in and out,
+        estimated tokens, queue lag. Raw logs never reach LODESTAR; links in each finding open the SIEM."""
+        key, r = hub.result(org, "analyst")
+        hub.audit("get_siem_intake", key)
+        out = {}
+        for src, info in (r.data_quality.get("sources") or {}).items():
+            st = info.get("stats") or {}
+            if "records_in" in st:
+                out[src] = {"status": info.get("status"), "mode": info.get("mode"), "findings": info.get("items"), **st}
+        totals = {k: sum(int(v.get(k) or 0) for v in out.values())
+                  for k in ("records_in", "alerts_represented", "groups_emitted", "groups_over_budget", "bytes_in",
+                            "bytes_out", "est_tokens")}
+        return {"org": key, "generated_at": r.generated_at.isoformat(), "totals": totals, "sources": out}
 
     @srv.tool(annotations=RO_LIVE, structured_output=True)
     def check_ingestion(org: str | None = None, domain: str | None = None) -> dict[str, Any]:

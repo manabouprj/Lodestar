@@ -27,8 +27,10 @@ STATUS = {"new": Status.OPEN, "inProgress": Status.IN_PROGRESS, "resolved": Stat
 
 
 def get_token(client, tenant_id: str, client_id: str, client_secret: str,
-              scope: str = "https://graph.microsoft.com/.default") -> str:
-    r = request_with_retry(client, "POST", f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token",
+              scope: str = "https://graph.microsoft.com/.default", authority: str = "https://login.microsoftonline.com") -> str:
+    """Client-credentials token. `authority` changes only for sovereign clouds (login.microsoftonline.us,
+    login.partner.microsoftonline.cn) and local emulators."""
+    r = request_with_retry(client, "POST", f"{authority.rstrip('/')}/{tenant_id}/oauth2/v2.0/token",
                            data={"grant_type": "client_credentials", "client_id": client_id,
                                  "client_secret": client_secret, "scope": scope})
     return r.json()["access_token"]

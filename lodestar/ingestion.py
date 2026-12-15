@@ -19,6 +19,8 @@ Expectations come from three levels (later wins):
       volume_drop_pct: 80      snapshot sources: alert when a pull is this much below the recent median
       volume_spike_x: 5        snapshot sources: alert when a pull is this many times the recent median
       baseline_runs: 14        how many recent pulls form the volume baseline (needs at least 5)
+      max_lag_messages: 50000  SIEM queue sources: messages still waiting after a run -> degraded (off by default)
+      max_lag_minutes: 30      SIEM queue sources: how far behind the newest record a run ended -> degraded
 
 Source states (continuous): healthy | degraded | retrying | failing | stale | volume_drop | volume_spike |
 awaiting_data. Only failing, stale and volume_drop raise findings and alerts by default.
@@ -35,6 +37,7 @@ from .agents.connectors.domains import default_cadence
 DEFAULT_EXPECT: dict[str, Any] = {
     "min_items": 0, "max_items": None, "max_age_hours": None, "max_silence_hours": None, "asset_match_pct": 50, "max_unmapped_pct": 20,
     "failing_after": 2, "volume_drop_pct": 80, "volume_spike_x": 5, "baseline_runs": 14,
+    "max_lag_messages": None, "max_lag_minutes": None,
 }
 ALERT_STATES = ("failing", "stale", "volume_drop")
 BAD_STATES = ("failing", "stale", "volume_drop", "volume_spike", "degraded")
@@ -132,6 +135,29 @@ def quality_checks(info: dict[str, Any], findings: list, assets: dict, exp: dict
         out.append(Check("freshness", "pass", f"source data {fresh:.1f}h old"))
     if info.get("health") is None:
         out.append(Check("telemetry", "warn", "no control-health telemetry (coverage) from this source"))
+    out += intake_checks(info.get("stats") or {}, exp)
+    return out
+
+
+def intake_checks(stats: dict[str, Any], exp: dict[str, Any]) -> list[Check]:
+    """SIEM intake (sentinel_alerts, splunk_alerts, siem_queue): budget and queue lag."""
+    if not stats or "records_in" not in stats:
+        return []
+    out: list[Check] = []
+    over = int(stats.get("groups_over_budget") or 0)
+    if over or stats.get("capped"):
+        out.append(Check("intake", "warn", f"{over or 'some'} alert group(s) over the max_groups budget - raise max_groups "
+                                           "or narrow the query"))
+    lag_m, lag_s = stats.get("lag_messages"), stats.get("lag_seconds")
+    max_m, max_min = exp.get("max_lag_messages"), exp.get("max_lag_minutes")
+    if max_m is not None and lag_m is not None and int(lag_m) > int(max_m):
+        out.append(Check("intake", "warn", f"{lag_m} message(s) waiting in the queue (max_lag_messages {max_m})"))
+    if max_min is not None and lag_s is not None and float(lag_s) / 60 > float(max_min):
+        out.append(Check("intake", "warn", f"queue reading is {float(lag_s) / 60:.0f} min behind (max_lag_minutes {max_min})"))
+    if not out:
+        red = stats.get("reduction_x")
+        out.append(Check("intake", "pass", f"{stats.get('records_in')} SIEM record(s) -> {stats.get('groups_emitted')} "
+                                           f"finding(s)" + (f" ({red}x reduction)" if red else "")))
     return out
 
 
@@ -184,7 +210,7 @@ def classify(info: dict[str, Any], st: dict[str, Any], checks: list[Check], hist
         vs, detail = volume_state(history, int(info.get("items") or 0), exp)
         if vs:
             return vs, detail
-    bad = [c for c in checks if c.status == "fail"] + [c for c in checks if c.status == "warn" and c.name in ("schema", "mapping", "volume")]
+    bad = [c for c in checks if c.status == "fail"] + [c for c in checks if c.status == "warn" and c.name in ("schema", "mapping", "volume", "intake")]
     if bad:
         return "degraded", "; ".join(f"{c.name}: {c.detail}" for c in bad)[:240]
     return "healthy", ""
