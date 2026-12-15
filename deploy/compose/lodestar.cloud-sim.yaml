@@ -1,0 +1,90 @@
+# ---------------------------------------------------------------------------
+# LODESTAR "cloud simulation": the production deployment shape on one machine, with FICTIONAL data only.
+# Live mode, PostgreSQL, every domain read from object storage (LODESTAR_DROP_URL = s3:// on SeaweedFS by
+# default; az:// on Azurite or gs:// on fake-gcs-server work the same), reports published to
+# LODESTAR_REPORTS_URL. Used by deploy/compose/docker-compose.cloud-sim.yml and the Helm chart's kind test.
+# The exports are written by scripts/synthetic_drops.py - nothing here talks to a real security product.
+# ---------------------------------------------------------------------------
+org:
+  name: Sandline Bank (Cloud simulation)
+  vertical: banking
+  timezone: Asia/Dubai
+
+mode: live
+deployment_phase: 4
+
+security:
+  require_auth: true
+  secure_cookies: ${LODESTAR_SECURE_COOKIES:-true}
+
+ops:
+  max_run_age_hours: 12
+  backup_dir: ""                # PostgreSQL: backups are the database service's job
+  retention: {closed_findings_days: 400, webhook_days: 60, audit_days: 400, snapshot_days: 800, source_runs_days: 30}
+
+ingestion:
+  default_cadence: true
+  alerts: {enabled: false}
+
+mcp:
+  enabled: true
+
+storage:
+  database_url: ${LODESTAR_DATABASE_URL}
+  keep_runs: 5
+
+assets:
+  path: ${LODESTAR_ASSETS_PATH:-config/assets.example.csv}   # CMDB export written by the seed job
+
+reporting:
+  output_dir: ${LODESTAR_REPORTS_DIR:-reports}
+  publish_url: ${LODESTAR_REPORTS_URL:-}
+
+scoring:
+  w_severity: 0.3
+  w_exploit: 0.25
+  w_asset: 0.2
+  w_exposure: 0.15
+  w_time: 0.1
+  today: 75
+  week: 55
+  month: 35
+  vertical_weight_strength: 0.6
+  today_capacity: 25
+
+threat_intel:
+  live: false                   # no calls to CISA KEV / FIRST EPSS from the simulation
+
+threat_hunt:
+  enabled: false
+
+llm:
+  provider: ${LODESTAR_LLM_PROVIDER:-none}   # templates; set anthropic | foundry | bedrock | vertex to try a model
+  model: claude-opus-5-5
+  effort: low
+
+itsm:
+  provider: none
+  dry_run: true
+
+connectors:
+  edr:          {enabled: true, adapter: file_drop, product: "CrowdStrike Falcon", settings: {path: "${LODESTAR_DROP_URL}/edr", pattern: "*.json", health: {coverage_pct: 92}}}
+  firewall:     {enabled: true, adapter: file_drop, product: "Palo Alto Networks NGFW", settings: {path: "${LODESTAR_DROP_URL}/firewall", pattern: "*.json", health: {coverage_pct: 100}}}
+  vmdr:         {enabled: true, adapter: file_drop, product: "Qualys VMDR", settings: {path: "${LODESTAR_DROP_URL}/vmdr", pattern: "*.json", health: {coverage_pct: 88}}}
+  identity:     {enabled: true, adapter: file_drop, product: "Microsoft Entra ID", settings: {path: "${LODESTAR_DROP_URL}/identity", pattern: "*.json", health: {coverage_pct: 97}}}
+  pam:          {enabled: true, adapter: file_drop, product: "CyberArk PAM", settings: {path: "${LODESTAR_DROP_URL}/pam", pattern: "*.json", health: {coverage_pct: 71}}}
+  cloud:        {enabled: true, adapter: file_drop, product: "Wiz CNAPP", settings: {path: "${LODESTAR_DROP_URL}/cloud", pattern: "*.json", health: {coverage_pct: 95}}}
+  ztna:         {enabled: true, adapter: file_drop, product: "Zscaler Private Access", settings: {path: "${LODESTAR_DROP_URL}/ztna", pattern: "*.json", health: {coverage_pct: 90}}}
+  web_proxy:    {enabled: true, adapter: file_drop, product: "Zscaler Internet Access", settings: {path: "${LODESTAR_DROP_URL}/web_proxy", pattern: "*.json", health: {coverage_pct: 96}}}
+  soc:          {enabled: true, adapter: file_drop, product: "Microsoft Sentinel", settings: {path: "${LODESTAR_DROP_URL}/soc", pattern: "*.json", health: {coverage_pct: 100}}}
+  sast:         {enabled: true, adapter: file_drop, product: "Checkmarx One", settings: {path: "${LODESTAR_DROP_URL}/sast", pattern: "*.json", health: {coverage_pct: 84}}}
+  dast:         {enabled: true, adapter: file_drop, product: "Invicti", settings: {path: "${LODESTAR_DROP_URL}/dast", pattern: "*.json", health: {coverage_pct: 78}}}
+  waf:          {enabled: true, adapter: file_drop, product: "Cloudflare WAF", settings: {path: "${LODESTAR_DROP_URL}/waf", pattern: "*.json", health: {coverage_pct: 93}}}
+  brand:        {enabled: true, adapter: file_drop, product: "Recorded Future Brand Intelligence", settings: {path: "${LODESTAR_DROP_URL}/brand", pattern: "*.json", health: {coverage_pct: 100}}}
+  email:        {enabled: true, adapter: file_drop, product: "Microsoft Defender for Office 365", settings: {path: "${LODESTAR_DROP_URL}/email", pattern: "*.json", health: {coverage_pct: 99}}}
+  ai_security:  {enabled: true, adapter: file_drop, product: "Prompt Security", settings: {path: "${LODESTAR_DROP_URL}/ai_security", pattern: "*.json", health: {coverage_pct: 64}}}
+  dlp:          {enabled: true, adapter: file_drop, product: "Microsoft Purview DLP", settings: {path: "${LODESTAR_DROP_URL}/dlp", pattern: "*.json", health: {coverage_pct: 82}}}
+  backup:       {enabled: true, adapter: file_drop, product: "Rubrik Security Cloud", settings: {path: "${LODESTAR_DROP_URL}/backup", pattern: "*.json", health: {coverage_pct: 86}}}
+  fraud:        {enabled: true, adapter: file_drop, product: "Feedzai", settings: {path: "${LODESTAR_DROP_URL}/fraud", pattern: "*.json", health: {coverage_pct: 91}}}
+  bug_bounty:   {enabled: true, adapter: file_drop, product: "HackerOne", settings: {path: "${LODESTAR_DROP_URL}/bug_bounty", pattern: "*.json", health: {coverage_pct: 100}}}
+  threat_intel: {enabled: true, adapter: file_drop, product: "National CERT TAXII", settings: {path: "${LODESTAR_DROP_URL}/threat_intel", pattern: "*.json", health: {coverage_pct: 100}}}

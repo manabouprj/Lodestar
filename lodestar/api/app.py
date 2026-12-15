@@ -46,6 +46,7 @@ from ..redact import redact
 from ..reporting import render
 from ..store import Store, open_store
 from ..web import render_dashboard, slug
+from .throttle import throttle
 from .auth import (
     CSRF_COOKIE,
     FLOW_COOKIE,
@@ -110,6 +111,7 @@ def reset_caches() -> None:
     """Re-read config, tenants, store and identity-provider metadata (tests, config reload)."""
     for f in (get_tenants, get_store, get_oidc):
         f.cache_clear()
+    throttle.reset()
 
 
 def _auth_required(s: Settings) -> bool:
@@ -117,7 +119,9 @@ def _auth_required(s: Settings) -> bool:
 
 
 def _secure_cookies() -> bool:
-    return bool((get_settings().raw.get("security") or {}).get("secure_cookies", True))
+    v = (get_settings().raw.get("security") or {}).get("secure_cookies", True)
+    # "${LODESTAR_SECURE_COOKIES:-true}" arrives as a string: "false" must not read as True
+    return str(v).strip().lower() not in ("false", "0", "no", "off", "")
 
 
 def current_principal(request: Request) -> Principal:
@@ -125,9 +129,11 @@ def current_principal(request: Request) -> Principal:
         return Principal(actor="local", role="ciso", via="open")
     key = request.headers.get("X-API-Key")
     if key:
+        throttle.check(request)
         p = principal_for_key(key)
         if p:
             return p
+        throttle.fail(request)
         raise HTTPException(401, "Invalid API key")
     authz = request.headers.get("Authorization", "")
     if authz.lower().startswith("bearer ") and get_oidc().enabled:
@@ -324,9 +330,12 @@ def login_form(error: str = ""):
 
 
 @app.post("/login")
-def login(key: str = Form(...)):
+def login(request: Request, key: str = Form(...)):
+    throttle.check(request)
     p = principal_for_key(key)
     if not p:
+        throttle.fail(request)
+        get_store().audit("anonymous", "login_failed", {"client": throttle.client(request)})
         raise HTTPException(401, "Invalid key")
     resp = RedirectResponse("/", status_code=303)
     set_login_cookies(resp, p, secure=_secure_cookies())

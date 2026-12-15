@@ -93,6 +93,7 @@ class Settings:
     raw: dict[str, Any]
     chatops: dict[str, Any] = field(default_factory=dict)
     database_url: str | None = None      # PostgreSQL (cloud); None = the SQLite file at sqlite_path
+    reports_publish_url: str | None = None   # s3:// az:// gs:// (or a folder): every written report is copied there
 
     def path(self, p: str | Path) -> Path:
         p = Path(p)
@@ -118,9 +119,48 @@ def deep_merge(base: dict[str, Any], over: dict[str, Any], replace: tuple[str, .
     return out
 
 
+_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
+
+
+def load_secret_files() -> int:
+    """Secrets mounted as files instead of environment variables (never overriding a variable already set):
+
+    * NAME_FILE=/path   ->  NAME = contents of that file   (Docker / Compose secrets, Cloud Run secret volumes),
+                            for LODESTAR_* names and names that look like secrets (…_TOKEN, …_PASSWORD, …_KEY, …),
+                            so unrelated variables such as PIP_CONFIG_FILE are left alone
+    * LODESTAR_SECRETS_DIR=/mnt/secrets  ->  every file whose name is an env-var name, e.g. a Kubernetes Secret
+      volume or the Secrets Store CSI driver (Azure Key Vault, AWS Secrets Manager, GCP Secret Manager, Vault).
+
+    Keeps secrets out of `docker inspect`, the process environment of sibling containers and crash dumps.
+    Returns the number of variables set."""
+    n = 0
+    for key, ref in list(os.environ.items()):
+        if not key.endswith("_FILE") or key == "_FILE":
+            continue
+        name = key[:-5]
+        if not _ENV_NAME_RE.match(name) or os.environ.get(name):
+            continue
+        if not (name.startswith("LODESTAR_") or SECRET_KEY_RE.search(name) or name.endswith("_KEY")):
+            continue
+        try:
+            os.environ[name] = Path(ref).read_text(encoding="utf-8").strip()
+            n += 1
+        except OSError as exc:
+            raise ConfigError(f"{key} points to {ref}, which cannot be read ({type(exc).__name__})") from exc
+    folder = os.environ.get("LODESTAR_SECRETS_DIR")
+    if folder and Path(folder).is_dir():
+        for f in sorted(Path(folder).iterdir()):
+            if f.is_file() and _ENV_NAME_RE.match(f.name) and not os.environ.get(f.name):
+                os.environ[f.name] = f.read_text(encoding="utf-8").strip()
+                n += 1
+    return n
+
+
 def load_dotenv(path: Path | None = None) -> int:
     """Load KEY=VALUE pairs from .env (repo root) without overriding variables already set.
-    Lets Windows / local runs use the same .env file as docker compose. Returns number loaded."""
+    Lets Windows / local runs use the same .env file as docker compose. Returns number loaded.
+    Mounted secret files (NAME_FILE, LODESTAR_SECRETS_DIR) are loaded first - see load_secret_files()."""
+    load_secret_files()
     p = path or (ROOT / ".env")
     if os.environ.get("LODESTAR_NO_DOTENV") or not p.exists():
         return 0
@@ -133,6 +173,8 @@ def load_dotenv(path: Path | None = None) -> int:
         key, val = key.strip().removeprefix("export ").strip(), val.strip()
         if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
             val = val[1:-1]
+        else:                                   # inline comment, as docker compose reads it: "KEY=   # note"
+            val = re.split(r"(?:^|\s)#", val, maxsplit=1)[0].strip()
         if key and key not in os.environ and val != "":
             os.environ[key] = val
             n += 1
@@ -284,6 +326,7 @@ def settings_from_raw(raw: dict[str, Any]) -> Settings:
         demo_dataset=opt_path((raw.get("demo") or {}).get("dataset")),
         assets_path=opt_path((raw.get("assets") or {}).get("path")),
         reports_dir=opt_path((raw.get("reporting") or {}).get("output_dir", "reports")),
+        reports_publish_url=((raw.get("reporting") or {}).get("publish_url") or None),
         connectors=connectors,
         scoring=scoring,
         llm=raw.get("llm") or {"provider": "none"},

@@ -1,9 +1,11 @@
 # ---------------------------------------------------------------------------
-# LODESTAR cloud configuration (Azure Container Apps / AWS ECS Fargate)
+# LODESTAR cloud configuration (Azure Container Apps, AWS ECS Fargate, Google Cloud Run, any Kubernetes)
 # Used by the container when LODESTAR_CONFIG=/app/config/lodestar.production.yaml (set by the
 # templates in deploy/). Same settings as lodestar.yaml, with cloud defaults:
 #   live mode, PostgreSQL from LODESTAR_DATABASE_URL, Claude provider from LODESTAR_LLM_PROVIDER,
-#   unmapped chat users refused, database backups left to the managed database service.
+#   unmapped chat users refused, database backups left to the managed database service,
+#   file drops read from LODESTAR_DROP_URL (a folder, s3://, az:// or gs://) and reports published to
+#   LODESTAR_REPORTS_URL, so the containers keep no state of their own.
 # Edit the org, assets and connectors sections for your organisation, then rebuild the image.
 # Secrets: NEVER put literal secrets here - use ${ENV_VAR} references.
 # ---------------------------------------------------------------------------
@@ -76,6 +78,7 @@ assets:
 
 reporting:
   output_dir: reports
+  publish_url: ${LODESTAR_REPORTS_URL:-}    # s3://bucket/reports | az://account/container/reports | gs://bucket/reports
 
 scoring:                        # weights must sum to 1.0
   w_severity: 0.30
@@ -126,18 +129,21 @@ kpis_manual: {}
 # Optional Claude narrative for the brief. Numbers stay deterministic: any figure the model writes
 # that is not in the scored data is discarded and the template text is used instead.
 llm:
-  provider: ${LODESTAR_LLM_PROVIDER:-none}   # none | anthropic | foundry | bedrock
+  provider: ${LODESTAR_LLM_PROVIDER:-none}   # none | anthropic | foundry | bedrock | vertex
   model: claude-opus-5-5        # foundry: your deployment name; bedrock: anthropic.claude-opus-5-5
   effort: low                   # low is enough for a short grounded summary
   max_tokens: 16000             # includes thinking tokens
   timeout_seconds: 120
   fallbacks: default            # anthropic only: server-side fallback on refusal (none to disable)
-  fallback_model: null          # foundry / bedrock: model or deployment to retry once on refusal
+  fallback_model: null          # foundry / bedrock / vertex: model or deployment to retry once on refusal
   foundry:                      # Azure AI Foundry (Microsoft Foundry)
     resource: ${ANTHROPIC_FOUNDRY_RESOURCE:-}   # <resource>.services.ai.azure.com
     auth: entra                 # entra (managed identity / DefaultAzureCredential) | api_key (ANTHROPIC_FOUNDRY_API_KEY)
   bedrock:                      # Amazon Bedrock; credentials from the AWS default chain (task role / IRSA)
     region: ${AWS_REGION:-}
+  vertex:                       # Google Vertex AI; credentials from application default credentials (workload identity)
+    project_id: ${ANTHROPIC_VERTEX_PROJECT_ID:-}
+    region: ${CLOUD_ML_REGION:-global}
 
 itsm:
   provider: none                # none | servicenow | jira
@@ -209,12 +215,12 @@ connectors:
             - {match: "alerts@mssp.example", kind: alert, source: MSSP}
   # ---- Phase 2 --------------------------------------------------------------
   firewall: {enabled: true, adapter: file_drop, product: Palo Alto Networks NGFW,
-             settings: {path: data/drop/firewall, finding_type: misconfiguration,
+             settings: {path: "${LODESTAR_DROP_URL:-data/drop}/firewall", finding_type: misconfiguration,
                         field_map: {title: rule_issue, severity: risk, asset_id: device, first_seen: detected}}}
   waf:      {enabled: true, adapter: webhook, product: Cloudflare WAF}
-  web_proxy: {enabled: true, adapter: file_drop, product: Zscaler Internet Access, settings: {path: data/drop/web_proxy}}
-  ztna:     {enabled: true, adapter: file_drop, product: Zscaler Private Access, settings: {path: data/drop/ztna}}
-  pam:      {enabled: true, adapter: file_drop, product: CyberArk PAM, settings: {path: data/drop/pam}}
+  web_proxy: {enabled: true, adapter: file_drop, product: Zscaler Internet Access, settings: {path: "${LODESTAR_DROP_URL:-data/drop}/web_proxy"}}
+  ztna:     {enabled: true, adapter: file_drop, product: Zscaler Private Access, settings: {path: "${LODESTAR_DROP_URL:-data/drop}/ztna"}}
+  pam:      {enabled: true, adapter: file_drop, product: CyberArk PAM, settings: {path: "${LODESTAR_DROP_URL:-data/drop}/pam"}}
   cloud:    {enabled: true, adapter: ms_graph_security, product: Microsoft Defender for Cloud,
              settings: {tenant_id: "${AZ_TENANT_ID:-}", client_id: "${AZ_CLIENT_ID:-}", client_secret: "${AZ_CLIENT_SECRET:-}"}}
   fraud:    {enabled: true, adapter: webhook, product: Feedzai}
@@ -228,8 +234,8 @@ connectors:
   # ---- Phase 3 --------------------------------------------------------------
   sast:     {enabled: true, adapter: webhook, product: Checkmarx One}
   dast:     {enabled: true, adapter: webhook, product: Invicti}
-  brand:    {enabled: true, adapter: file_drop, product: Recorded Future, settings: {path: data/drop/brand, finding_type: exposure}}
+  brand:    {enabled: true, adapter: file_drop, product: Recorded Future, settings: {path: "${LODESTAR_DROP_URL:-data/drop}/brand", finding_type: exposure}}
   ai_security: {enabled: true, adapter: webhook, product: Prompt Security}
-  dlp:      {enabled: true, adapter: file_drop, product: Microsoft Purview DLP, settings: {path: data/drop/dlp, finding_type: policy_violation}}
-  ot:       {enabled: true, adapter: file_drop, product: Claroty xDome, settings: {path: data/drop/ot}}
-  backup:   {enabled: true, adapter: file_drop, product: Rubrik Security Cloud, settings: {path: data/drop/backup}}
+  dlp:      {enabled: true, adapter: file_drop, product: Microsoft Purview DLP, settings: {path: "${LODESTAR_DROP_URL:-data/drop}/dlp", finding_type: policy_violation}}
+  ot:       {enabled: true, adapter: file_drop, product: Claroty xDome, settings: {path: "${LODESTAR_DROP_URL:-data/drop}/ot"}}
+  backup:   {enabled: true, adapter: file_drop, product: Rubrik Security Cloud, settings: {path: "${LODESTAR_DROP_URL:-data/drop}/backup"}}

@@ -1,17 +1,19 @@
-"""Claude access for LODESTAR, through the Anthropic API, Microsoft Foundry (Azure) or Amazon Bedrock (AWS).
+"""Claude access for LODESTAR, through the Anthropic API, Microsoft Foundry (Azure), Amazon Bedrock (AWS)
+or Vertex AI (Google Cloud).
 
 LODESTAR works without any model: every narrative has a deterministic template, which is also the fallback
 whenever a model call fails, is refused, or says something the numeric-grounding guardrail rejects.
 
 llm:
-  provider: none | anthropic | foundry | bedrock      (env LODESTAR_LLM_PROVIDER overrides)
+  provider: none | anthropic | foundry | bedrock | vertex   (env LODESTAR_LLM_PROVIDER overrides)
   model: claude-opus-5-5         anthropic: model id; foundry: the *deployment name*;
-                                 bedrock: the Bedrock model id (default anthropic.claude-opus-5-5)
+                                 bedrock: the Bedrock model id (default anthropic.claude-opus-5-5);
+                                 vertex: the Vertex model id (default claude-opus-5-5)
   effort: low                    low | medium | high (summaries of aggregated facts need little thinking)
   max_tokens: 16000              output budget, thinking included (the summary itself is capped at ~150 words)
   timeout_seconds: 120
   fallbacks: default             anthropic only: server-side fallback model on a policy refusal (none to disable)
-  fallback_model: ""             foundry / bedrock: a second deployment / model id to try once on a refusal
+  fallback_model: ""             foundry / bedrock / vertex: a second deployment / model id to try once on a refusal
   foundry:
     resource: my-foundry          or env ANTHROPIC_FOUNDRY_RESOURCE (https://<resource>.services.ai.azure.com)
     base_url: ""                  or env ANTHROPIC_FOUNDRY_BASE_URL (instead of resource)
@@ -23,6 +25,11 @@ llm:
                                   credentials: the standard AWS chain (ECS task role, IRSA, instance profile, env),
                                   or a Bedrock API key in env AWS_BEARER_TOKEN_BEDROCK;
                                   IAM action bedrock-mantle:CreateInference on the model
+  vertex:
+    project_id: my-gcp-project    or env ANTHROPIC_VERTEX_PROJECT_ID / GOOGLE_CLOUD_PROJECT
+    region: global                or env CLOUD_ML_REGION (default global)
+                                  credentials: Google application default credentials (Cloud Run / GKE workload
+                                  identity, gcloud locally); role roles/aiplatform.user on the project
 
 Credentials never live in YAML: only environment variables / workload identity.
 """
@@ -37,10 +44,11 @@ from .redact import redact
 
 log = logging.getLogger("lodestar.llm")
 
-PROVIDERS = ("none", "anthropic", "foundry", "bedrock")
-DEFAULT_MODEL = {"anthropic": "claude-opus-5-5", "foundry": "claude-opus-5-5", "bedrock": "anthropic.claude-opus-5-5"}
+PROVIDERS = ("none", "anthropic", "foundry", "bedrock", "vertex")
+DEFAULT_MODEL = {"anthropic": "claude-opus-5-5", "foundry": "claude-opus-5-5", "bedrock": "anthropic.claude-opus-5-5",
+                 "vertex": "claude-opus-5-5"}
 LEGACY_DEFAULTS = {"claude-sonnet-4-5"}       # the v2.x config default; upgraded to the current model unless pinned
-EXTRAS = {"anthropic": "anthropic", "foundry": "foundry", "bedrock": "bedrock"}
+EXTRAS = {"anthropic": "anthropic", "foundry": "foundry", "bedrock": "bedrock", "vertex": "vertex"}
 
 
 class LLMUnavailable(RuntimeError):
@@ -114,6 +122,19 @@ def _client(cfg: dict[str, Any], provider: str):
             kw["azure_ad_token_provider"] = get_bearer_token_provider(DefaultAzureCredential(),
                                                                       "https://ai.azure.com/.default")
         return anthropic.AnthropicFoundry(timeout=timeout, max_retries=retries, **kw, **_http_kw())
+
+    if provider == "vertex":
+        v = cfg.get("vertex") or {}
+        project = v.get("project_id") or os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID") or os.environ.get("GOOGLE_CLOUD_PROJECT")
+        if not project:
+            raise LLMUnavailable("llm.provider=vertex needs llm.vertex.project_id or ANTHROPIC_VERTEX_PROJECT_ID")
+        region = v.get("region") or os.environ.get("CLOUD_ML_REGION") or "global"
+        try:
+            # google application default credentials: Cloud Run / GKE workload identity, gcloud for local runs
+            return anthropic.AnthropicVertex(project_id=project, region=region, timeout=timeout, max_retries=retries,
+                                             **_http_kw())
+        except Exception as exc:
+            raise LLMUnavailable(f"Vertex AI client: {redact(exc)}") from exc
 
     # bedrock
     b = cfg.get("bedrock") or {}

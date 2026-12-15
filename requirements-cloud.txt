@@ -1,23 +1,38 @@
 # Cloud extras, installed on top of requirements.txt by the container image (Dockerfile EXTRAS=cloud).
-# PostgreSQL storage, Claude on Azure AI Foundry (managed identity) and Amazon Bedrock.
+# PostgreSQL storage; Claude on Anthropic API, Azure AI Foundry, Amazon Bedrock or Google Vertex AI;
+# object storage on S3 / S3-compatible, Azure Blob and Google Cloud Storage.
 # Same versions the test suite runs against; bump together with requirements.txt.
 anthropic==2.20.0
 azure-core==1.41.0
 azure-identity==1.27.1
+azure-storage-blob==12.31.1
 boto3==1.44.23
 botocore==1.44.23
 charset-normalizer==3.5.3
 docstring_parser==0.18.0
+google-api-core==2.46.1
+google-auth==2.63.6
+google-cloud-core==2.9.1
+google-cloud-storage==3.18.1
+google-crc32c==1.9.1
+google-resumable-media==2.11.0
+googleapis-common-protos==1.76.0
+isodate==0.7.2
 jiter==0.19.0
 jmespath==1.1.0
-msal==1.40.0
 msal-extensions==1.3.1
-psycopg==3.3.10
+msal==1.40.0
+proto-plus==1.29.0
+protobuf==7.37.0
 psycopg-binary==3.3.10
 psycopg-pool==3.3.4
+psycopg==3.3.10
+pyasn1==0.6.5
+pyasn1_modules==0.4.2
 python-dateutil==2.9.0.post0
 requests==2.34.2
 s3transfer==0.19.3
 six==1.17.0
 sniffio==1.3.1
+typing_extensions==4.16.0
 urllib3==2.8.0
