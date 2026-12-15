@@ -94,6 +94,26 @@ def _kafka() -> Any:
 FORBIDDEN_KAFKA = {"enable.ssl.certificate.verification": "false", "ssl.endpoint.identification.algorithm": "none"}
 
 
+def _watermarks(k: Any, consumer: Any, tp: Any, attempts: int = 5) -> tuple[int, int]:
+    """Low and high offsets of one partition. Right after connecting, librdkafka can drop its bootstrap
+    connection while it switches to the partition leader and report _DESTROY_BROKER or a transport error for
+    this call (seen on GitHub's runners); those are retried, anything else is raised."""
+    errors = getattr(k, "KafkaError", None)
+    transient = {getattr(errors, n, None) for n in ("_DESTROY_BROKER", "_TRANSPORT", "_TIMED_OUT",
+                                                            "_ALL_BROKERS_DOWN", "LEADER_NOT_AVAILABLE",
+                                                            "NOT_LEADER_FOR_PARTITION")} - {None}
+    for attempt in range(attempts):
+        try:
+            return consumer.get_watermark_offsets(tp, timeout=10)
+        except getattr(k, "KafkaException", RuntimeError) as exc:
+            err = exc.args[0] if exc.args else None
+            code = err.code() if hasattr(err, "code") else None
+            if code not in transient or attempt == attempts - 1:
+                raise
+            time.sleep(0.5 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
 class KafkaSource:
     """settings: bootstrap_servers, topic, start_from (latest | earliest, first run only), group_id (lodestar),
     read_timeout_seconds (30: how long one run keeps fetching while messages it saw on the broker are still unread),
@@ -141,7 +161,7 @@ class KafkaSource:
             # read to this mark (or the read deadline passed), not at the first empty poll.
             ends: dict[int, int] = {}
             for p in parts:
-                low, high = consumer.get_watermark_offsets(k.TopicPartition(self.topic, p), timeout=10)
+                low, high = _watermarks(k, consumer, k.TopicPartition(self.topic, p))
                 pos = positions.get(f"{self.topic}:{p}")
                 first = low if self.settings.get("start_from") == "earliest" else high
                 if int(high) > int(first if pos is None else pos):
@@ -169,7 +189,7 @@ class KafkaSource:
                     out.positions[f"{self.topic}:{m.partition()}"] = m.offset() + 1
             lag = 0
             for p in parts:
-                low, high = consumer.get_watermark_offsets(k.TopicPartition(self.topic, p), timeout=10)
+                low, high = _watermarks(k, consumer, k.TopicPartition(self.topic, p))
                 pos = out.positions.get(f"{self.topic}:{p}")
                 if pos is None:            # nothing read from this partition yet
                     pos = low if self.settings.get("start_from") == "earliest" else high

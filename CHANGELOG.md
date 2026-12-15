@@ -46,6 +46,8 @@ Design and operations in `docs/SIEM_AT_SCALE.md`.
 
 * `siem_queue` on a real Kafka broker stopped at the first empty poll instead of reading to the end of each
   partition, and failed when the login had no consumer-group ACL (LODESTAR commits no offsets, so it needs none).
+* `siem_queue` retries Kafka offset lookups a few times when the broker connection drops for a moment, instead of
+  failing the run.
 * `splunk_alerts` now reports Splunk's reason when a search is refused (HTTP 400), such as a missing macro.
 * `lodestar doctor` crashed in live mode when the CMDB had crown-jewel assets.
 

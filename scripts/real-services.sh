@@ -67,7 +67,7 @@ up() {
   {
     echo "export NO_PROXY=\"127.0.0.1,localhost\${NO_PROXY:+,\$NO_PROXY}\" no_proxy=\"127.0.0.1,localhost\${no_proxy:+,\$no_proxy}\""
     echo "export LODESTAR_TEST_DATABASE_ADMIN_URL='postgresql://lodestar_admin:$(cat "$DIR/pg_password")@127.0.0.1:5432/postgres?sslmode=disable'"
-    echo "export LODESTAR_TEST_KAFKA_BOOTSTRAP=localhost:9092 LODESTAR_TEST_KAFKA_SASL_BOOTSTRAP=localhost:9093"
+    echo "export LODESTAR_TEST_KAFKA_BOOTSTRAP=127.0.0.1:9092 LODESTAR_TEST_KAFKA_SASL_BOOTSTRAP=127.0.0.1:9093"
     echo "export LODESTAR_TEST_KAFKA_USER=lodestar LODESTAR_TEST_KAFKA_PASSWORD='$(cat "$DIR/kafka_password")' LODESTAR_TEST_KAFKA_CA='$DIR/certs/ca.pem'"
     if splunk_wanted; then
       local token
