@@ -13,7 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from jinja2 import Environment, FileSystemLoader, Undefined, select_autoescape
 
 from .agents.connectors.domains import SPECS
 from .agents.core.narrative import summarise
@@ -171,8 +171,11 @@ def build_context(result: PipelineResult, period: str, llm_cfg: dict | None = No
 def _env() -> Environment:
     env = Environment(loader=FileSystemLoader(str(TEMPLATES)), autoescape=select_autoescape(["html.j2", "html"], default_for_string=False),
                       trim_blocks=True, lstrip_blocks=True)
-    env.filters["fmt"] = lambda v, u="": "n/a" if v is None else (f"{v:,.1f}".rstrip("0").rstrip(".") + (u or ""))
-    env.filters["signed"] = lambda v: "n/a" if v is None else (f"+{v:g}" if v > 0 else f"{v:g}")
+    def missing(v) -> bool:            # a KPI a product did not report (file drop / webhook without kpis)
+        return v is None or isinstance(v, Undefined) or not isinstance(v, (int, float))
+    env.filters["fmt"] = lambda v, u="": "n/a" if missing(v) else (f"{v:,.1f}".rstrip("0").rstrip(".") + (u or ""))
+    env.filters["money"] = lambda v, cur="USD": "n/a" if missing(v) else f"{cur} {v:,.0f}"
+    env.filters["signed"] = lambda v: "n/a" if missing(v) else (f"+{v:g}" if v > 0 else f"{v:g}")
     return env
 
 
@@ -207,15 +210,26 @@ def render(result: PipelineResult, period: str, fmt: str = "html", llm_cfg: dict
 
 
 def write_reports(result: PipelineResult, out_dir: Path, periods=("weekly", "monthly", "quarterly"),
-                  formats=("html", "md", "json"), llm_cfg: dict | None = None) -> list[Path]:
+                  formats=("html", "md", "json"), llm_cfg: dict | None = None,
+                  publish_url: str | None = None) -> list[Path]:
+    """Render reports to out_dir/<org>/ and, when publish_url is set, copy each one to object storage
+    (s3://, az://, gs:// or another folder) so stateless containers keep them after a restart."""
     slug = "".join(ch if ch.isalnum() else "-" for ch in result.org_name.lower()).strip("-").replace("--", "-")
     stamp = result.snapshot.date if isinstance(result.snapshot.date, str) else date.today().isoformat()
     out_dir = out_dir / slug
     out_dir.mkdir(parents=True, exist_ok=True)
+    target = None
+    if publish_url:
+        from .objstore import open_location
+        target = open_location(publish_url.rstrip("/") + "/" + slug)
     paths = []
     for p in periods:
         for fmt in formats:
             path = out_dir / f"{stamp}_{p}.{fmt}"
-            path.write_text(render(result, p, fmt, llm_cfg), encoding="utf-8")
+            body = render(result, p, fmt, llm_cfg)
+            path.write_text(body, encoding="utf-8")
+            if target is not None:
+                from .objstore import CONTENT_TYPES
+                target.write(path.name, body.encode("utf-8"), CONTENT_TYPES.get(path.suffix, "text/plain"))
             paths.append(path)
     return paths

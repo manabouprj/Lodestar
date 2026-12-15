@@ -49,7 +49,7 @@ entities and channels changes.
 |---|---|---|---|
 | **Small team** (1-5 people, often with an MSP/MDR) | A handful of tools, no SOC, the IT manager doubles as security lead | Phase 1 with 3-5 connectors through vendor APIs or CSV exports; the Today list and Slack/Teams brief *are* the operating rhythm; quarterly report for the owner/board | One container (2 vCPU, 4 GB), SQLite |
 | **Mid-size organisation** (in-house security team, outsourced or small SOC) | 10-15 tools, too many alerts, monthly management reporting done by hand | Phases 1-3; team queues per owner; Decision desk for change and containment approvals; monthly and quarterly reports generated automatically | One container + scheduler |
-| **Enterprise** (CISO organisation, 24x7 SOC, GRC, fraud) | 18+ tools, several business units, regulators, board scrutiny | All phases; per-team Slack/Teams channels; ITSM hand-off; fraud fusion; framework readiness for audit | Azure Container Apps or AWS ECS with PostgreSQL ([DEPLOY_AZURE](docs/DEPLOY_AZURE.md), [DEPLOY_AWS](docs/DEPLOY_AWS.md)), SSO |
+| **Enterprise** (CISO organisation, 24x7 SOC, GRC, fraud) | 18+ tools, several business units, regulators, board scrutiny | All phases; per-team Slack/Teams channels; ITSM hand-off; fraud fusion; framework readiness for audit | Azure, AWS, Google Cloud or any Kubernetes cluster with PostgreSQL ([any-cloud architecture](docs/architecture/ARCHITECTURE_ANY_CLOUD.md)), SSO |
 | **Group / multi-entity / MSSP** | Several subsidiaries or clients in different industries | One config per entity with its own industry profile; comparable posture and KRIs across entities | Same image, one config per entity |
 | **Government & critical infrastructure** | Mission-critical operations, OT, CERT/ISAC advisories, strict accountability | Dark operations-centre dashboard with TLP marking; CERT/ISAC/ICS advisories matched to OT assets; mandatory-notification decisions with deadlines; OT and safety-critical decisions reserved to named roles; on-premises, no cloud dependency; LLM off by default | On-premises / air-gapped capable |
 
@@ -126,6 +126,22 @@ How to read it, top to bottom:
 5. **People decide.** Agents inform and prepare. A human's verdict is the only thing that sends an action to ServiceNow or Jira.
 
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/AGENT_CATALOG.md](docs/AGENT_CATALOG.md). To regenerate the diagram after changing the pipeline, run `python scripts/make_architecture_svg.py`.
+
+### Runs on any cloud
+
+One image and one PostgreSQL database. The database, object storage (file drops and reports), secrets and the
+optional model provider sit behind settings, so the same build runs on:
+
+| Platform | How | Guide |
+|---|---|---|
+| Azure | Container Apps in a VNet, private PostgreSQL, Blob Storage, Key Vault, AI Foundry (Bicep) | [DEPLOY_AZURE.md](docs/DEPLOY_AZURE.md) |
+| AWS | ECS Fargate behind ALB + WAF, RDS PostgreSQL, S3, Secrets Manager, Bedrock (CloudFormation) | [DEPLOY_AWS.md](docs/DEPLOY_AWS.md) |
+| Google Cloud | Cloud Run, Cloud SQL on a private IP, GCS, Secret Manager, Cloud Armor, Vertex AI (Terraform) | [DEPLOY_GCP.md](docs/DEPLOY_GCP.md) |
+| AKS, EKS, GKE, OpenShift, on premises | Helm chart, restricted Pod Security, workload identity | [DEPLOY_KUBERNETES.md](docs/DEPLOY_KUBERNETES.md) |
+| One host | Docker Compose; `deploy/compose/cloud-sim.sh` runs PostgreSQL, S3-compatible storage and two replicas | [PRODUCTION.md](docs/PRODUCTION.md) |
+
+High- and low-level designs with Azure and AWS icons, and the GCP, Kubernetes and flow diagrams, are in
+[docs/architecture/ARCHITECTURE_ANY_CLOUD.md](docs/architecture/ARCHITECTURE_ANY_CLOUD.md).
 
 ## Quick start
 
@@ -307,6 +323,7 @@ credentials to twenty consoles. See **[docs/MCP.md](docs/MCP.md)**.
 | `python -m lodestar validate [--phase N]` | Config, secrets and readiness checks |
 | `python -m lodestar test-connector <domain>` | Run one connector agent against the real product and show what it collected (nothing stored) |
 | `python -m lodestar export-dashboard` | Offline dashboard file |
+| `python -m lodestar seed-drops --to <url>` | Write fictional exports to a drop location (`file://`, `s3://`, `az://`, `gs://`) to test file drops |
 | `python -m lodestar agents` | Agent catalogue |
 
 ## Repository layout
@@ -341,9 +358,9 @@ tests/                 130+ tests, incl. contract tests against recorded vendor 
 The platform is built to tier-0 standards. Connectors only read. Secrets come from the
 environment, and the config loader rejects literal secrets. People sign in with OIDC single
 sign-on, with groups mapped to roles and organisations. Automation uses org-scoped API keys or
-bearer tokens. Cookie sessions are signed and CSRF-protected. Webhooks and Slack/Teams requests
-are HMAC-verified. The container runs non-root on a read-only
-filesystem. Every agent run and verdict is audit-logged. The LLM narrative is off by default and
+bearer tokens. Cookie sessions are signed and CSRF-protected, and repeated failed key attempts
+are locked out. Webhooks and Slack/Teams requests are HMAC-verified. The container runs non-root on a read-only
+filesystem, and the cloud templates keep the database private and put a WAF in front. Every agent run and verdict is audit-logged. The LLM narrative is off by default and
 only sees aggregates. See [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Documentation
@@ -352,8 +369,12 @@ only sees aggregates. See [docs/SECURITY.md](docs/SECURITY.md).
 |---|---|
 | [QUICKSTART.md](docs/QUICKSTART.md) | **Start here:** your own data in one to two days (pre-work, `init`, `doctor`, first run) |
 | [AGENT_SETUP.md](docs/AGENT_SETUP.md) | Per-product setup: permissions, credentials, field maps, testing |
-| [DEPLOY_AZURE.md](docs/DEPLOY_AZURE.md) | **Azure**: Container Apps, PostgreSQL, Key Vault, Claude on Azure AI Foundry with a managed identity |
-| [DEPLOY_AWS.md](docs/DEPLOY_AWS.md) | **AWS**: ECS Fargate behind an HTTPS ALB, RDS PostgreSQL, Secrets Manager, Claude on Amazon Bedrock |
+| [DEPLOY_AZURE.md](docs/DEPLOY_AZURE.md) | **Azure**: Container Apps in a VNet, private PostgreSQL, Blob Storage, Key Vault, Claude on Azure AI Foundry with a managed identity |
+| [DEPLOY_AWS.md](docs/DEPLOY_AWS.md) | **AWS**: ECS Fargate behind an HTTPS ALB and AWS WAF, RDS PostgreSQL, S3, Secrets Manager, Claude on Amazon Bedrock |
+| [DEPLOY_GCP.md](docs/DEPLOY_GCP.md) | **Google Cloud**: Cloud Run, Cloud SQL on a private IP, Cloud Storage, Secret Manager, Cloud Armor, Claude on Vertex AI |
+| [DEPLOY_KUBERNETES.md](docs/DEPLOY_KUBERNETES.md) | **Any Kubernetes**: Helm chart for AKS, EKS, GKE, OpenShift and on-premises clusters |
+| [ARCHITECTURE_ANY_CLOUD.md](docs/architecture/ARCHITECTURE_ANY_CLOUD.md) | High- and low-level designs per cloud, key flows, security controls by layer |
+| [SECURITY_REVIEW_2.5.md](docs/SECURITY_REVIEW_2.5.md) | Design and security review findings for 2.5 and how each was handled |
 | [PRODUCTION.md](docs/PRODUCTION.md) | SSO, several organisations, monitoring, backups, upgrades, finding lifecycle, hardening |
 | [HUMAN_IN_THE_LOOP.md](docs/HUMAN_IN_THE_LOOP.md) | Decision desk, decision types, guard-rails |
 | [CHATOPS.md](docs/CHATOPS.md) | Slack and Teams setup, roles in chat |
@@ -372,11 +393,12 @@ only sees aggregates. See [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Status and roadmap
 
-Version 2.4.0 is production-ready on a single node or in the cloud (Azure Container Apps or AWS ECS
-Fargate with PostgreSQL), serving one or many organisations. It includes:
+Version 2.5.0 is production-ready on a single node or in the cloud (Azure, AWS, Google Cloud or any
+Kubernetes cluster, with PostgreSQL), serving one or many organisations. It includes:
 
-* PostgreSQL storage for several API replicas, with deployment templates for Azure and AWS;
-* the optional Claude narrative on the Claude API, Azure AI Foundry or Amazon Bedrock;
+* PostgreSQL storage for several API replicas, with deployment templates for Azure, AWS and Google Cloud and a Helm chart;
+* object storage for file drops and reports (S3, Azure Blob, GCS, or any S3-compatible store), and secrets read from files;
+* the optional Claude narrative on the Claude API, Azure AI Foundry, Amazon Bedrock or Google Vertex AI;
 * per-source ingestion cadence, an ingestion sanity test, and continuous ingestion validation with alerts;
 * a read-only MCP server for AI assistants, and an adapter for vendor MCP servers;
 * finding lifecycle with history;

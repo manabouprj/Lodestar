@@ -1,7 +1,8 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  LODESTAR on AWS - ECS Fargate (API behind an HTTPS ALB + scheduler), RDS PostgreSQL with a
-  managed master password, Secrets Manager, and Claude on Amazon Bedrock through the task role.
+  LODESTAR on AWS - ECS Fargate (API behind an HTTPS ALB with AWS WAF + scheduler), RDS PostgreSQL with a
+  managed master password, S3 for file drops and reports, Secrets Manager, and Claude on Amazon Bedrock
+  through the task role.
   Deploy with deploy/aws/deploy.sh - see docs/DEPLOY_AWS.md.
 
 Parameters:
@@ -11,7 +12,7 @@ Parameters:
     AllowedPattern: "^[a-z][a-z0-9-]{2,20}$"
   ContainerImage:
     Type: String
-    Description: ECR image URI, e.g. 123456789012.dkr.ecr.me-central-1.amazonaws.com/lodestar:2.4.0
+    Description: ECR image URI, e.g. 123456789012.dkr.ecr.me-central-1.amazonaws.com/lodestar:2.5.0
   VpcId:
     Type: AWS::EC2::VPC::Id
   PublicSubnetIds:
@@ -56,13 +57,31 @@ Parameters:
     AllowedValues: ["true", "false"]
   ApiDesiredCount:
     Type: Number
-    Default: 1
+    Default: 2
     MinValue: 1
     MaxValue: 5
+  EnableWaf:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: AWS WAF on the load balancer (managed rule groups + sign-in and per-IP rate limits)
+  EnableEcsExec:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Allow `aws ecs execute-command` (for lodestar doctor). Needs a writable root filesystem, so the
+      containers run read-only only while this is false.
+  DropRetentionDays:
+    Type: Number
+    Default: 90
+    Description: Days to keep source exports under s3://<bucket>/drops/
 
 Conditions:
   UseAnthropic: !Equals [!Ref LlmProvider, anthropic]
   MultiAz: !Equals [!Ref DbMultiAz, "true"]
+  UseWaf: !Equals [!Ref EnableWaf, "true"]
+  UseExec: !Equals [!Ref EnableEcsExec, "true"]
 
 Resources:
   # ------------------------------------------------------------------ network security
@@ -122,6 +141,103 @@ Resources:
       CopyTagsToSnapshot: true
       AutoMinorVersionUpgrade: true
 
+  # ------------------------------------------------------------------ object storage (file drops + reports)
+  DataBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: aws:kms}
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration:
+        Rules:
+          - {Id: expire-drops, Status: Enabled, Prefix: drops/, ExpirationInDays: !Ref DropRetentionDays}
+          - {Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 30}}
+
+  DataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DataBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt DataBucket.Arn, !Sub "${DataBucket.Arn}/*"]
+            Condition: {Bool: {aws:SecureTransport: "false"}}
+
+  # ------------------------------------------------------------------ edge protection (AWS WAF)
+  WebAcl:
+    Type: AWS::WAFv2::WebACL
+    Condition: UseWaf
+    Properties:
+      Scope: REGIONAL
+      DefaultAction: {Allow: {}}
+      VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: !Sub "${Name}-waf"}
+      Rules:
+        - Name: sign-in-rate-limit
+          Priority: 0
+          Action: {Block: {}}
+          Statement:
+            RateBasedStatement:
+              Limit: 100                       # requests per 5 minutes per client IP
+              AggregateKeyType: IP
+              ScopeDownStatement:
+                ByteMatchStatement:
+                  FieldToMatch: {UriPath: {}}
+                  PositionalConstraint: STARTS_WITH
+                  SearchString: /login
+                  TextTransformations: [{Priority: 0, Type: LOWERCASE}]
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: !Sub "${Name}-login-rate"}
+        - Name: per-ip-rate-limit
+          Priority: 1
+          Action: {Block: {}}
+          Statement: {RateBasedStatement: {Limit: 3000, AggregateKeyType: IP}}
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: !Sub "${Name}-ip-rate"}
+        - Name: ip-reputation
+          Priority: 2
+          OverrideAction: {None: {}}
+          Statement: {ManagedRuleGroupStatement: {VendorName: AWS, Name: AWSManagedRulesAmazonIpReputationList}}
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: !Sub "${Name}-ip-reputation"}
+        - Name: common
+          Priority: 3
+          OverrideAction: {None: {}}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+              # webhook bodies (scanner and SIEM exports) can be large: count, don't block, on body size
+              RuleActionOverrides: [{Name: SizeRestrictions_BODY, ActionToUse: {Count: {}}}]
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: !Sub "${Name}-common"}
+        - Name: known-bad-inputs
+          Priority: 4
+          OverrideAction: {None: {}}
+          Statement: {ManagedRuleGroupStatement: {VendorName: AWS, Name: AWSManagedRulesKnownBadInputsRuleSet}}
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: !Sub "${Name}-bad-inputs"}
+        - Name: sqli
+          Priority: 5
+          OverrideAction: {None: {}}
+          Statement: {ManagedRuleGroupStatement: {VendorName: AWS, Name: AWSManagedRulesSQLiRuleSet}}
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: !Sub "${Name}-sqli"}
+
+  WebAclAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    Condition: UseWaf
+    Properties:
+      ResourceArn: !Ref LoadBalancer
+      WebACLArn: !GetAtt WebAcl.Arn
+
   # ------------------------------------------------------------------ logs and IAM
   LogGroup:
     Type: AWS::Logs::LogGroup
@@ -165,18 +281,36 @@ Resources:
               - Effect: Allow
                 Action: bedrock-mantle:CreateInference
                 Resource: "*"
-        - PolicyName: ecs-exec
+                Condition: {StringEquals: {aws:RequestedRegion: !Ref AWS::Region}}
+        - PolicyName: data-bucket
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              # `aws ecs execute-command` for lodestar doctor / run; remove to turn it off
               - Effect: Allow
-                Action:
-                  - ssmmessages:CreateControlChannel
-                  - ssmmessages:CreateDataChannel
-                  - ssmmessages:OpenControlChannel
-                  - ssmmessages:OpenDataChannel
-                Resource: "*"
+                Action: s3:ListBucket
+                Resource: !GetAtt DataBucket.Arn
+                Condition: {StringLike: {s3:prefix: ["drops/*", "reports/*"]}}
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${DataBucket.Arn}/drops/*"
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub "${DataBucket.Arn}/reports/*"
+        - !If
+          - UseExec
+          - PolicyName: ecs-exec
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                # `aws ecs execute-command` for lodestar doctor / run
+                - Effect: Allow
+                  Action:
+                    - ssmmessages:CreateControlChannel
+                    - ssmmessages:CreateDataChannel
+                    - ssmmessages:OpenControlChannel
+                    - ssmmessages:OpenDataChannel
+                  Resource: "*"
+          - !Ref AWS::NoValue
 
   # ------------------------------------------------------------------ load balancer
   LoadBalancer:
@@ -241,13 +375,13 @@ Resources:
       RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
       ExecutionRoleArn: !GetAtt ExecutionRole.Arn
       TaskRoleArn: !GetAtt TaskRole.Arn
+      Volumes: [{Name: tmp}]
       ContainerDefinitions:
         - Name: api
           Image: !Ref ContainerImage
           Essential: true
           Command: [python, -m, lodestar, serve, --host, 0.0.0.0, --port, "8080", --forwarded-allow-ips, "*"]
           PortMappings: [{ContainerPort: 8080, Protocol: tcp}]
-          ReadonlyRootFilesystem: false
           Environment:
             - {Name: LODESTAR_CONFIG, Value: /app/config/lodestar.production.yaml}
             - {Name: LODESTAR_LOG_FORMAT, Value: json}
@@ -259,6 +393,11 @@ Resources:
             - {Name: LODESTAR_LLM_PROVIDER, Value: !Ref LlmProvider}
             - {Name: LODESTAR_LLM_MODEL, Value: !If [UseAnthropic, claude-opus-5-5, !Ref BedrockModel]}
             - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: LODESTAR_DROP_URL, Value: !Sub "s3://${DataBucket}/drops"}
+            - {Name: LODESTAR_REPORTS_URL, Value: !Sub "s3://${DataBucket}/reports"}
+            - {Name: LODESTAR_REPORTS_DIR, Value: /tmp/reports}
+          ReadonlyRootFilesystem: !If [UseExec, false, true]
+          MountPoints: [{SourceVolume: tmp, ContainerPath: /tmp}]
           Secrets:
             - {Name: LODESTAR_DB_USER, ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:username::"}
             - {Name: LODESTAR_DB_PASSWORD, ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:password::"}
@@ -292,6 +431,7 @@ Resources:
       RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
       ExecutionRoleArn: !GetAtt ExecutionRole.Arn
       TaskRoleArn: !GetAtt TaskRole.Arn
+      Volumes: [{Name: tmp}]
       ContainerDefinitions:
         - Name: scheduler
           Image: !Ref ContainerImage
@@ -308,6 +448,11 @@ Resources:
             - {Name: LODESTAR_LLM_PROVIDER, Value: !Ref LlmProvider}
             - {Name: LODESTAR_LLM_MODEL, Value: !If [UseAnthropic, claude-opus-5-5, !Ref BedrockModel]}
             - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: LODESTAR_DROP_URL, Value: !Sub "s3://${DataBucket}/drops"}
+            - {Name: LODESTAR_REPORTS_URL, Value: !Sub "s3://${DataBucket}/reports"}
+            - {Name: LODESTAR_REPORTS_DIR, Value: /tmp/reports}
+          ReadonlyRootFilesystem: !If [UseExec, false, true]
+          MountPoints: [{SourceVolume: tmp, ContainerPath: /tmp}]
           Secrets:
             - {Name: LODESTAR_DB_USER, ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:username::"}
             - {Name: LODESTAR_DB_PASSWORD, ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:password::"}
@@ -331,7 +476,7 @@ Resources:
       Cluster: !Ref Cluster
       ServiceName: !Sub ${Name}-api
       LaunchType: FARGATE
-      EnableExecuteCommand: true
+      EnableExecuteCommand: !If [UseExec, true, false]
       DesiredCount: !Ref ApiDesiredCount
       TaskDefinition: !Ref ApiTask
       HealthCheckGracePeriodSeconds: 90
@@ -353,7 +498,7 @@ Resources:
       Cluster: !Ref Cluster
       ServiceName: !Sub ${Name}-scheduler
       LaunchType: FARGATE
-      EnableExecuteCommand: true
+      EnableExecuteCommand: !If [UseExec, true, false]
       DesiredCount: 1
       TaskDefinition: !Ref SchedulerTask
       # exactly one scheduler: stop the old task before the new one starts
@@ -379,3 +524,6 @@ Outputs:
     Value: !GetAtt Database.MasterUserSecret.SecretArn
   TaskRoleArn:
     Value: !GetAtt TaskRole.Arn
+  DataBucket:
+    Description: Write source exports to s3://<bucket>/drops/<domain>/; reports are published to s3://<bucket>/reports/
+    Value: !Ref DataBucket

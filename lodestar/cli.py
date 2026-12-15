@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import ROOT, ConfigError, load_settings
+from .objstore import is_url
 from .redact import redact
 
 
@@ -109,7 +110,8 @@ def cmd_report(args) -> int:
         return 1
     periods = ("weekly", "monthly", "quarterly") if args.period == "all" else (args.period,)
     for org in orgs:
-        for p in write_reports(store.latest_result(org), s.reports_dir, periods, llm_cfg=s.llm):
+        for p in write_reports(store.latest_result(org), s.reports_dir, periods, llm_cfg=s.llm,
+                               publish_url=s.reports_publish_url):
             print(f"  wrote {p.relative_to(ROOT) if p.is_relative_to(ROOT) else p}")
     return 0
 
@@ -233,7 +235,8 @@ def cmd_schedule(args) -> int:
                         if today.month in (1, 4, 7, 10):
                             periods.append("quarterly")
                     if periods:
-                        write_reports(res, s.reports_dir, tuple(periods), llm_cfg=s.llm)
+                        write_reports(res, s.reports_dir, tuple(periods), llm_cfg=s.llm,
+                                      publish_url=s.reports_publish_url)
                         print(f"  reports written: {periods}", flush=True)
                     last_report_day[s.org_key] = today
             except LockBusy:
@@ -371,7 +374,7 @@ def cmd_validate(args) -> int:
                 if missing:
                     problems.append(f"{tag}missing settings/env: {missing}")
                 if src["adapter"] in ("file_drop", "csaf", "taxii", "mailbox") and st.get("path") and \
-                        (st.get("mode", "path") == "path") and not s.path(st["path"]).exists():
+                        (st.get("mode", "path") == "path") and not is_url(st["path"]) and not s.path(st["path"]).exists():
                     problems.append(f"{tag}folder missing: {st['path']}")
         ok &= not problems
         label = "+".join(x["adapter"] for x in srcs)
@@ -600,8 +603,10 @@ def cmd_agents(args) -> int:
 
 
 def main(argv=None) -> int:
+    from .config import load_secret_files
     from .ops import configure_logging
     configure_logging()
+    load_secret_files()                 # NAME_FILE / LODESTAR_SECRETS_DIR, before any command reads its environment
     p = argparse.ArgumentParser(prog="lodestar", description="LODESTAR security posture agents")
     p.add_argument("--config", help="path to lodestar.yaml (default config/lodestar.yaml or $LODESTAR_CONFIG)")
     from . import __version__
@@ -618,6 +623,10 @@ def main(argv=None) -> int:
     e.add_argument("--fragment", action="store_true", help="omit <html>/<body> wrapper (for embedding/publishing)")
     e.set_defaults(fn=cmd_export, phase=None, dataset=None)
     dm = sub.add_parser("demo"); dm.add_argument("--out"); dm.add_argument("--as-of"); dm.set_defaults(fn=cmd_demo)
+    from .demo import drops as _drops
+    sd = sub.add_parser("seed-drops", help="write a FICTIONAL organisation's exports to a folder or s3:// az:// gs:// "
+                                           "(cloud smoke tests)")
+    _drops.add_arguments(sd); sd.set_defaults(fn=_drops.run)
     sv = sub.add_parser("serve"); sv.add_argument("--host", default="127.0.0.1"); sv.add_argument("--port", type=int, default=8080)
     sv.add_argument("--forwarded-allow-ips", default=None,
                     help="addresses of the reverse proxy / load balancer whose X-Forwarded-* headers are trusted "

@@ -10,7 +10,7 @@ two consecutive exports is resolved. Set `latest_only: false` to merge all files
 An empty / missing folder is reported as "no data" and never resolves anything.
 
 settings:
-  path: data/drop/edr              # folder to read
+  path: data/drop/edr              # folder, or s3://bucket/prefix, az://account/container/prefix, gs://bucket/prefix
   pattern: "*.csv"                 # optional glob (default *.csv and *.json)
   latest_only: true                # read only the newest matching file
   field_map: {title: AlertName, severity: Severity, asset_id: Hostname, ...}
@@ -25,14 +25,15 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import os
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
 from ....models import ControlHealth, Domain, Finding, FindingType, Severity, Status
+from ....objstore import Obj, ObjectStore, open_location
 from .base import Adapter, AdapterResult
 
 _SEV_DEFAULT = {
@@ -144,43 +145,48 @@ class FileDropAdapter(Adapter):
     name = "file_drop"
     sync_mode = "snapshot"
 
-    def _files(self, folder: Path) -> list[Path]:
+    def _settle(self) -> float:
+        return float(self.settings.get("settle_seconds", os.environ.get("LODESTAR_FILE_SETTLE_SECONDS", 60)))
+
+    def _files(self, store: ObjectStore) -> list[Obj]:
         pats = [self.settings["pattern"]] if self.settings.get("pattern") else ["*.csv", "*.json"]
-        files = sorted({p for pat in pats for p in folder.glob(pat) if p.is_file()}, key=lambda p: p.stat().st_mtime)
-        # a file still being written (export job, SFTP upload) is read next run, not half-read now
-        settle = float(self.settings.get("settle_seconds", os.environ.get("LODESTAR_FILE_SETTLE_SECONDS", 60)))
-        cutoff = time.time() - settle
-        files = [p for p in files if p.stat().st_mtime <= cutoff] or ([] if settle > 0 else files)
+        files = sorted(store.list(pats), key=lambda o: o.modified)
+        # a file still being written (export job, SFTP upload, multipart upload) is read next run, not half-read now
+        settle = self._settle()
+        cutoff = datetime.now(timezone.utc).timestamp() - settle
+        files = [o for o in files if o.modified.timestamp() <= cutoff] or ([] if settle > 0 else files)
         if self.settings.get("latest_only", True) and files:
             return [files[-1]]
         return files
 
     @staticmethod
-    def _read(p: Path):
-        if p.suffix.lower() == ".json":
-            data = json.loads(p.read_text(encoding="utf-8-sig"))
-            return data if isinstance(data, list) else data.get("items") or data.get("value") or data.get("results") or [data]
-        with p.open(newline="", encoding="utf-8-sig") as fh:
-            return list(csv.DictReader(fh))
+    def _parse(name: str, data: bytes):
+        text = data.decode("utf-8-sig")
+        if name.lower().endswith(".json"):
+            obj = json.loads(text)
+            return obj if isinstance(obj, list) else obj.get("items") or obj.get("value") or obj.get("results") or [obj]
+        return list(csv.DictReader(io.StringIO(text, newline="")))
+
+    @staticmethod
+    def _read(p: Path):                                      # kept for callers that read one local export
+        return FileDropAdapter._parse(p.name, Path(p).read_bytes())
 
     def fetch(self, ctx) -> AdapterResult:
         self.require("path")
-        folder = Path(self.settings["path"])
-        if not folder.is_absolute():
-            folder = ctx.settings.path(folder)
-        if not folder.exists():
-            return AdapterResult(warnings=[f"drop folder not found: {folder}"])
-        files = self._files(folder)
+        store = open_location(self.settings["path"], base=ctx.settings.path("."))
+        if not store.exists():
+            return AdapterResult(warnings=[f"drop location not found or not readable: {store.url}"])
+        files = self._files(store)
         if not files:
-            return AdapterResult(warnings=[f"no settled export files in {folder} (files newer than "
-                                           f"{self.settings.get('settle_seconds', os.environ.get('LODESTAR_FILE_SETTLE_SECONDS', 60))}s are read next run)"])
+            return AdapterResult(warnings=[f"no settled export files in {store.url} (files newer than "
+                                           f"{self._settle():g}s are read next run)"])
         try:
-            rows = [r for p in files for r in self._read(p)]
+            rows = [r for o in files for r in self._parse(o.name, store.read(o.key))]
         except (ValueError, csv.Error, UnicodeDecodeError) as exc:
             # a truncated or corrupt export must fail the pull, never resolve what it is missing
             raise RuntimeError(f"could not parse export: {type(exc).__name__}: {str(exc)[:200]}") from exc
         findings, warnings = map_rows(rows, domain=self.domain, product=self.product, settings=self.settings)
-        newest = max(datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc) for p in files)
+        newest = max(o.modified for o in files)
         h = self.settings.get("health") or {}
         fresh = (datetime.now(timezone.utc) - newest).total_seconds() / 3600
         issues = [] if "coverage_pct" in h else ["Coverage not reported - set settings.health.coverage_pct"]
@@ -188,4 +194,4 @@ class FileDropAdapter(Adapter):
                                data_freshness_hours=round(fresh, 1), policy_drift_items=int(h.get("policy_drift_items", 0)),
                                health_issues=issues, kpis=h.get("kpis", {}))
         return AdapterResult(findings=findings, health=health,
-                             warnings=warnings + [f"read {', '.join(p.name for p in files[-3:])}"])
+                             warnings=warnings + [f"read {', '.join(o.name for o in files[-3:])}"])

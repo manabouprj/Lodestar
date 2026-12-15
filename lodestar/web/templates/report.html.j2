@@ -161,7 +161,7 @@ footer{margin-top:40px;border-top:1px solid var(--rule);padding-top:12px;font-si
 {% if fraud %}
 <h2>Fraud &amp; financial crime</h2>
 <div class="wrap"><table><thead><tr><th>Confirmed loss (30d)</th><th>Prevented (30d)</th><th class="num">Detected before loss</th><th class="num">Alert backlog</th><th class="num">Channels scored real-time</th></tr></thead><tbody>
-<tr><td class="num">USD {{ "{:,.0f}".format(fraud.kpis.confirmed_loss_30d) }}</td><td class="num">USD {{ "{:,.0f}".format(fraud.kpis.prevented_30d) }}</td><td class="num">{{ fraud.kpis.detection_rate_pct|fmt('%') }}</td><td class="num">{{ fraud.kpis.alert_backlog_hours|fmt(' h') }}</td><td class="num">{{ fraud.kpis.channel_coverage_pct|fmt('%') }}</td></tr>
+<tr><td class="num">{{ fraud.kpis.confirmed_loss_30d|money }}</td><td class="num">{{ fraud.kpis.prevented_30d|money }}</td><td class="num">{{ fraud.kpis.detection_rate_pct|fmt('%') }}</td><td class="num">{{ fraud.kpis.alert_backlog_hours|fmt(' h') }}</td><td class="num">{{ fraud.kpis.channel_coverage_pct|fmt('%') }}</td></tr>
 </tbody></table></div>
 <p class="small">Cyber-enabled fraud paths are listed with the attack paths above. Source: {{ fraud.product }}.</p>
 {% endif %}

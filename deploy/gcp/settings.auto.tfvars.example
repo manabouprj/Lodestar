@@ -1,0 +1,12 @@
+# Copy to settings.auto.tfvars (git-ignored); Terraform loads it on every deploy.sh run.
+# Plain values only. Secret values go into Secret Manager, never into this file:
+#   printf '%s' '<secret>' | gcloud secrets versions add lodestar-oidc-client-secret --data-file=- --project <project>
+
+extra_env = {
+  OIDC_ISSUER    = "https://login.microsoftonline.com/<tenant-id>/v2.0"
+  OIDC_CLIENT_ID = "<client-id>"
+  AZ_TENANT_ID   = "<tenant-id>"
+  AZ_CLIENT_ID   = "<client-id>"
+}
+
+extra_secrets = ["OIDC_CLIENT_SECRET", "AZ_CLIENT_SECRET"]

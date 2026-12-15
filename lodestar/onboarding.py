@@ -21,6 +21,7 @@ from typing import Any
 import yaml
 
 from .config import ENV_RE, ROOT, ConfigError, read_raw, slugify
+from .objstore import is_url, open_location
 
 CATALOG = ROOT / "config" / "templates" / "catalog.yaml"
 ASSET_COLS = "asset_id,name,asset_type,business_service,owner,criticality,exposure,data_classification,tags,aliases,ips,macs,external_ids"
@@ -202,7 +203,7 @@ def init(*, org: str, vertical: str, siem: str, domains: list[str], primary_doma
     for c in connectors.values():
         for src in c.get("sources") or [c]:
             path = (src.get("settings") or {}).get("path")
-            if path and src.get("adapter") in ("file_drop", "csaf", "mailbox"):
+            if path and src.get("adapter") in ("file_drop", "csaf", "mailbox") and not is_url(path):
                 (root / path).mkdir(parents=True, exist_ok=True)
     needed = _env_refs(connectors) | _env_refs(body.get("threat_hunt") or {}) | {"LODESTAR_PUBLIC_URL"}
     generated = write_env(root / ".env", needed, key)
@@ -384,7 +385,17 @@ def doctor(config: str | None = None, online: bool = False) -> Report:
                            f"set {', '.join(names)} in .env - or disable this source if you do not have it yet")
                     continue
                 path = (src.get("settings") or {}).get("path")
-                if path and src["adapter"] in ("file_drop", "csaf", "mailbox") and (src.get("settings") or {}).get("mode", "path") == "path":
+                if path and src["adapter"] == "file_drop" and is_url(path):
+                    try:
+                        objs = open_location(path).list(["*"])
+                    except Exception as exc:                # noqa: BLE001 - any SDK / auth / network error
+                        r.fail(tag, f"{label}: cannot list {path} - {type(exc).__name__}: {str(exc)[:100]}",
+                               "check the bucket name and that the workload identity can list and read it")
+                        continue
+                    if not objs:
+                        r.warn(tag, f"{label}: drop location {path} is empty", "schedule the product's export into it")
+                        continue
+                elif path and src["adapter"] in ("file_drop", "csaf", "mailbox") and (src.get("settings") or {}).get("mode", "path") == "path":
                     folder = t.path(path)
                     if not folder.exists():
                         r.fail(tag, f"{label}: drop folder {path} missing", f"mkdir {path} and schedule the export into it")

@@ -1,0 +1,10 @@
+apiVersion: v2
+name: lodestar
+description: LODESTAR security posture agents on any Kubernetes (AKS, EKS, GKE, OpenShift, k3s, kind)
+type: application
+version: 0.1.0
+appVersion: "2.5.0"
+license: Apache-2.0
+home: https://github.com/manabouprj/Lodestar
+sources: [https://github.com/manabouprj/Lodestar]
+keywords: [security, ciso, prioritisation, posture]

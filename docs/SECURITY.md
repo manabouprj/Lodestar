@@ -9,7 +9,7 @@ It is designed and should be operated as a tier-0 security system.
 |---|---|---|
 | Stolen connector credentials used to change security tools | All adapters are read-only; least-privilege scopes documented per connector | Create dedicated read-only service identities; review quarterly |
 | Secrets leaked via Git | Config loader refuses literal secrets for any key containing secret/password/token/api_key/access_key; `.env` git-ignored | Use a secret store (Key Vault, Vault) to populate env vars |
-| Unauthorised access to the dashboard / API | In-app OIDC SSO (code + PKCE, ID token verified against JWKS; groups mapped to role and organisation); bearer JWTs for services; API keys per role, optionally per organisation, constant-time comparison; enforced in live mode | Enforce MFA in the IdP; keep `role_map` in change control; rotate keys |
+| Unauthorised access to the dashboard / API | In-app OIDC SSO (code + PKCE, ID token verified against JWKS; groups mapped to role and organisation); bearer JWTs for services; API keys per role, optionally per organisation, constant-time comparison; enforced in live mode; an address is locked out for a while after 10 failed key attempts in 5 minutes, and the cloud templates add edge rate limits | Enforce MFA in the IdP; keep `role_map` in change control; rotate keys |
 | Session theft / CSRF | HMAC-signed session cookie (HttpOnly, Secure, SameSite=Lax, 8 h); double-submit CSRF token on every cookie-authenticated POST; HSTS | Keep `secure_cookies: true` behind TLS |
 | One organisation seeing another's data (group / MSSP) | Every table org-scoped; principals carry their organisations; unknown or foreign orgs return 404; webhooks need `?org=` and can use a per-org secret | Separate deployments where regulation requires physical separation |
 | Forged or replayed findings pushed to the webhook | HMAC-SHA256 signature, optional signed timestamp with a 5-minute window (`security.webhook_require_timestamp`), 5 MB body cap, schema validation | Rotate the webhook secrets; restrict source IPs at the proxy |
@@ -31,6 +31,9 @@ It is designed and should be operated as a tier-0 security system.
 Finding metadata (hostnames, user principal names, CVEs, titles). No payload content, no
 email bodies, no file contents. Retention: last `storage.keep_runs` full runs (5), closed findings 400 days, snapshots 800 days, audit 400 days,
 webhook items 60 days, per-fetch ingestion history 30 days (all configurable under `ops.retention`).
+
+The 2.5 design and security review, with the findings fixed for running on any cloud, is in
+[SECURITY_REVIEW_2.5.md](SECURITY_REVIEW_2.5.md).
 
 ## Known gaps (tracked in PEER_REVIEW.md)
 

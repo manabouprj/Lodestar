@@ -1,4 +1,4 @@
-"""Claude through the Anthropic API, Microsoft Foundry and Amazon Bedrock: request shape, routing and fallbacks."""
+"""Claude through the Anthropic API, Microsoft Foundry, Amazon Bedrock and Vertex AI: request shape, routing and fallbacks."""
 import importlib.util
 import json
 
@@ -112,3 +112,30 @@ def test_doctor_runs_with_llm_check(tmp_path, monkeypatch):
     monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
     text = doctor(None, online=False).render()
     assert "llm" in text
+
+
+needs_vertex = pytest.mark.skipif(importlib.util.find_spec("anthropic") is None or importlib.util.find_spec("google.auth") is None,
+                                  reason="needs the cloud extras: pip install -r requirements-cloud.txt")
+
+
+@needs_vertex
+def test_vertex_routes_to_the_publisher_model(capture, monkeypatch):
+    import anthropic
+    monkeypatch.setattr(anthropic.AnthropicVertex, "_ensure_access_token", lambda self: "synthetic-token")
+    seen = capture([_reply("Posture improved.", model="claude-opus-5-5")])
+    out = llm.complete("s", "u", {"provider": "vertex", "vertex": {"project_id": "synthetic-project"}})
+    assert out.text == "Posture improved." and out.provider == "vertex"
+    assert ("projects/synthetic-project/locations/global/publishers/anthropic/models/claude-opus-5-5:rawPredict"
+            in seen[0]["url"])
+    assert seen[0]["headers"]["authorization"] == "Bearer synthetic-token"
+    assert seen[0]["body"]["output_config"] == {"effort": "low"} and "fallbacks" not in seen[0]["body"]
+
+
+@needs_vertex
+def test_vertex_refusal_tries_fallback_model(capture, monkeypatch):
+    import anthropic
+    monkeypatch.setattr(anthropic.AnthropicVertex, "_ensure_access_token", lambda self: "synthetic-token")
+    seen = capture([_reply("", stop="refusal"), _reply("Fine.", model="claude-sonnet-5-5")])
+    out = llm.complete("s", "u", {"provider": "vertex", "vertex": {"project_id": "p", "region": "us-east5"},
+                                  "fallback_model": "claude-sonnet-5-5"})
+    assert out.text == "Fine." and "locations/us-east5" in seen[0]["url"] and "claude-sonnet-5-5" in seen[1]["url"]

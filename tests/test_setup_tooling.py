@@ -22,6 +22,21 @@ def test_dotenv_loader_does_not_override(tmp_path, monkeypatch):
     monkeypatch.delenv("LODESTAR_X1"); monkeypatch.delenv("LODESTAR_X2")
 
 
+def test_dotenv_inline_comments_like_docker_compose(tmp_path, monkeypatch):
+    """.env.example documents each variable with a trailing comment; an empty value must stay empty."""
+    import os
+    env = tmp_path / ".env"
+    env.write_text('LODESTAR_C1=                 # postgresql://...\nLODESTAR_C2=val # note\n'
+                   'LODESTAR_C3="a # b"\nLODESTAR_C4=a#b\n')
+    for k in ("LODESTAR_C1", "LODESTAR_C2", "LODESTAR_C3", "LODESTAR_C4"):
+        monkeypatch.delenv(k, raising=False)
+    assert load_dotenv(env) == 3
+    assert "LODESTAR_C1" not in os.environ
+    assert (os.environ["LODESTAR_C2"], os.environ["LODESTAR_C3"], os.environ["LODESTAR_C4"]) == ("val", "a # b", "a#b")
+    for k in ("LODESTAR_C2", "LODESTAR_C3", "LODESTAR_C4"):
+        monkeypatch.delenv(k)
+
+
 def test_test_connector_cli_demo(demo_dir, capsys):
     rc = main(["test-connector", "edr", "--dataset", str(demo_dir / "banking.json"), "--show", "2"])
     out = capsys.readouterr().out

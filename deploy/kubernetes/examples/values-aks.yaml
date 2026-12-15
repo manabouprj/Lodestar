@@ -1,0 +1,19 @@
+# AKS: Azure Database for PostgreSQL (private endpoint), Blob Storage, Key Vault via the CSI driver,
+# Microsoft Entra Workload ID (no keys in the cluster), Claude through Microsoft Foundry.
+image: {repository: <acr-name>.azurecr.io/lodestar, digest: "sha256:<digest>"}
+serviceAccount:
+  annotations: {azure.workload.identity/client-id: "<user-assigned-identity-client-id>"}
+  automountServiceAccountToken: true          # Workload ID projects a token into the pod
+podLabels: {azure.workload.identity/use: "true"}
+database: {host: <server>.postgres.database.azure.com, user: lodestar_app, sslmode: require}
+objectStorage:
+  dropUrl: az://<storage-account>/lodestar/drops
+  reportsUrl: az://<storage-account>/lodestar/reports
+env: {LODESTAR_LLM_PROVIDER: foundry, ANTHROPIC_FOUNDRY_RESOURCE: "<foundry-resource>", LODESTAR_LOG_FORMAT: json}
+secrets:
+  csi: {enabled: true, secretProviderClass: lodestar-keyvault}   # Key Vault secrets named like env vars
+ingress:
+  enabled: true
+  className: azure-application-gateway       # Application Gateway for Containers / AGIC with WAF policy
+  hosts: [{host: lodestar.example.com, paths: [{path: /, pathType: Prefix}]}]
+  tls: [{secretName: lodestar-tls, hosts: [lodestar.example.com]}]

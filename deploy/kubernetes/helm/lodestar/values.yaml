@@ -1,0 +1,129 @@
+# LODESTAR on any Kubernetes. The chart is cloud-neutral: managed services are reached through
+# standard interfaces (PostgreSQL wire protocol, S3 / Blob / GCS object storage, an Anthropic-compatible
+# model endpoint) and cloud identity is attached to the ServiceAccount, never stored in the cluster.
+#
+#   AKS  serviceAccount.annotations: {azure.workload.identity/client-id: <uami-client-id>}
+#        podLabels: {azure.workload.identity/use: "true"}          storage: az://<account>/<container>/...
+#   EKS  serviceAccount.annotations: {eks.amazonaws.com/role-arn: arn:aws:iam::<acct>:role/lodestar}
+#                                                                    storage: s3://<bucket>/...
+#   GKE  serviceAccount.annotations: {iam.gke.io/gcp-service-account: lodestar@<project>.iam.gserviceaccount.com}
+#                                                                    storage: gs://<bucket>/...
+#   on-prem / any: S3-compatible storage (objectStorage.s3EndpointUrl) or a ReadWriteMany volume (drops.volume)
+
+image:
+  repository: ghcr.io/manabouprj/lodestar
+  tag: ""                         # default: .Chart.AppVersion; pin a digest in production with `digest`
+  digest: ""                      # sha256:... (wins over tag)
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Which config file inside the image (or from config.inline below) the containers read.
+config:
+  path: /app/config/lodestar.production.yaml
+  inline: ""                      # full lodestar YAML (no literal secrets - ${ENV} references only); mounted at path
+
+# Plain, non-secret environment. Secrets go in secrets.* below.
+env:
+  LODESTAR_LLM_PROVIDER: none     # none | anthropic | foundry | bedrock | vertex
+  LODESTAR_LOG_FORMAT: json
+  LODESTAR_LOG: INFO
+extraEnv: []                      # [{name: X, valueFrom: {...}}]
+
+database:
+  host: ""                        # PostgreSQL host (Azure Database for PostgreSQL, RDS, Cloud SQL, CloudNativePG ...)
+  port: 5432
+  name: lodestar
+  user: lodestar
+  sslmode: require                # verify-full with a CA bundle where your provider supports it
+  # the password (or a full LODESTAR_DATABASE_URL) comes from the secret: key LODESTAR_DB_PASSWORD
+
+objectStorage:
+  dropUrl: ""                     # s3://bucket/drops | az://account/container/drops | gs://bucket/drops
+  reportsUrl: ""                  # s3://bucket/reports | ...
+  s3EndpointUrl: ""               # S3-compatible stores only (MinIO, SeaweedFS, Ceph, OCI, R2)
+
+# Secrets are mounted as FILES (never env vars) and loaded through LODESTAR_SECRETS_DIR.
+# Use an existing Secret (External Secrets Operator, Sealed Secrets, the CSI Secrets Store driver for
+# Key Vault / Secrets Manager / Secret Manager / Vault) - recommended - or let the chart create one (dev only).
+# Keys: LODESTAR_API_KEYS, LODESTAR_SESSION_SECRET, LODESTAR_WEBHOOK_SECRET, LODESTAR_METRICS_TOKEN,
+#       LODESTAR_DB_PASSWORD (or LODESTAR_DATABASE_URL), connector secrets (SPLUNK_TOKEN, ...)
+secrets:
+  existingSecret: ""
+  create: {}                      # dev only: {LODESTAR_API_KEYS: "...", ...}
+  csi:                            # Secrets Store CSI driver instead of a Secret
+    enabled: false
+    secretProviderClass: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  automountServiceAccountToken: false   # set true for AKS / EKS / GKE workload identity token projection if required
+
+podLabels: {}
+podAnnotations: {}
+
+api:
+  replicas: 2
+  port: 8080
+  trustedProxies: "*"             # the ingress controller; only safe because the Service is ClusterIP-only
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {memory: 1Gi}
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  pdb: {enabled: true, minAvailable: 1}
+
+scheduler:
+  enabled: true                   # one replica; runs are also serialised by a lease lock in PostgreSQL
+  tickMinutes: 15
+  resources:
+    requests: {cpu: 250m, memory: 768Mi}
+    limits: {memory: 1536Mi}
+
+auth:
+  maxFailures: 10                 # sign-in throttle per replica (LODESTAR_AUTH_MAX_FAILURES)
+  windowSeconds: 300
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""                   # nginx | azure-application-gateway | alb | gce ...
+  annotations: {}
+  # nginx.ingress.kubernetes.io/limit-rpm: "60"        edge rate limit (ingress-nginx)
+  # alb.ingress.kubernetes.io/wafv2-acl-arn: arn:...   AWS WAF
+  hosts: [{host: lodestar.example.com, paths: [{path: /, pathType: Prefix}]}]
+  tls: []                         # [{secretName: lodestar-tls, hosts: [lodestar.example.com]}]
+
+networkPolicy:
+  enabled: true
+  ingressFromNamespaces: []       # namespaces of the ingress controller / Prometheus; empty = any namespace
+  egress:                         # PostgreSQL, object storage, IdP, connector APIs and the model endpoint are external
+    allowAll: true                # tighten to CIDRs / FQDN policies where your CNI supports them
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile: {type: RuntimeDefault}
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+
+drops:
+  volume: {}                      # without object storage: a ReadWriteMany PVC for the file drops,
+                                  # e.g. {persistentVolumeClaim: {claimName: lodestar-drops}}; mounted at /app/data/drop
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpread: true              # spread API replicas across zones / nodes

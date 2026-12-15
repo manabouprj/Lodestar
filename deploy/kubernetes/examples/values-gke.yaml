@@ -1,0 +1,18 @@
+# GKE: Cloud SQL for PostgreSQL (private IP), Cloud Storage, Secret Manager via the CSI driver,
+# Workload Identity Federation for GKE, Claude through Vertex AI, Cloud Armor on the load balancer.
+image: {repository: <region>-docker.pkg.dev/<project>/lodestar/lodestar, digest: "sha256:<digest>"}
+serviceAccount:
+  annotations: {iam.gke.io/gcp-service-account: "lodestar@<project>.iam.gserviceaccount.com"}
+  automountServiceAccountToken: true
+database: {host: <cloud-sql-private-ip>, user: lodestar_app, sslmode: require}
+objectStorage:
+  dropUrl: gs://<bucket>/drops
+  reportsUrl: gs://<bucket>/reports
+env: {LODESTAR_LLM_PROVIDER: vertex, ANTHROPIC_VERTEX_PROJECT_ID: "<project>", CLOUD_ML_REGION: global, LODESTAR_LOG_FORMAT: json}
+secrets:
+  csi: {enabled: true, secretProviderClass: lodestar-secret-manager}
+ingress:
+  enabled: true
+  className: gce
+  annotations: {cloud.google.com/backend-config: '{"default": "lodestar-armor"}'}   # BackendConfig with a Cloud Armor policy
+  hosts: [{host: lodestar.example.com, paths: [{path: /, pathType: Prefix}]}]

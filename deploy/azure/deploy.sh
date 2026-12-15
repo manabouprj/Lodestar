@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Deploy LODESTAR to Azure Container Apps. Needs: az CLI (logged in), a resource group, an image in ACR.
 #   RG=rg-lodestar LOCATION=uaenorth ACR=myacr FOUNDRY=my-foundry ./deploy/azure/deploy.sh
+#   Optional: ALLOWED_CIDRS=203.0.113.0/24,198.51.100.0/24 (who may reach the API)
+#             STORAGE_IPS=203.0.113.10  (export servers outside Azure that write file drops)
+#             PRIVATE_NETWORK=false     (keep a PostgreSQL server that was created with public access)
 # Re-running keeps existing secrets in Key Vault unless ROTATE=1.
 # Connector and SSO settings: copy settings.example.json to settings.json (SETTINGS=path to override).
 set -euo pipefail
@@ -8,7 +11,7 @@ set -euo pipefail
 : "${ACR:?set ACR (Azure Container Registry name)}"
 LOCATION="${LOCATION:-$(az group show -n "$RG" --query location -o tsv 2>/dev/null || echo uaenorth)}"
 NAME="${NAME:-lodestar}"
-TAG="${TAG:-2.4.0}"
+TAG="${TAG:-2.5.0}"
 PROVIDER="${LLM_PROVIDER:-$([ -n "${FOUNDRY:-}" ] && echo foundry || echo none)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -21,6 +24,18 @@ kv_get() {   # reuse a secret from an earlier deployment so re-runs don't log ev
 val() { local v; v=$(kv_get "$1"); [ -n "$v" ] && echo "$v" || echo "$2"; }
 
 az group create -n "$RG" -l "$LOCATION" -o none
+# PostgreSQL network mode is fixed when the server is created: keep an existing public server as it is.
+# The same holds for the Container Apps environment: VNet integration cannot be added to an existing one.
+EXISTING_PG=$(az postgres flexible-server list -g "$RG" --query "[?starts_with(name,'${NAME}-pg-')].network.publicNetworkAccess | [0]" -o tsv 2>/dev/null || true)
+EXISTING_ENV=$(az containerapp env show -g "$RG" -n "${NAME}-env" --query "properties.vnetConfiguration.infrastructureSubnetId || 'none'" -o tsv 2>/dev/null || true)
+if [ -z "${PRIVATE_NETWORK:-}" ]; then
+  if [ "$EXISTING_PG" = "Enabled" ] || [ "$EXISTING_ENV" = "none" ]; then
+    PRIVATE_NETWORK=false
+    echo "NOTE: this resource group has a public PostgreSQL server or an environment without a VNet (LODESTAR 2.4); keeping them. See docs/DEPLOY_AZURE.md to move to private networking."
+  else
+    PRIVATE_NETWORK=true
+  fi
+fi
 echo "Building the image in $ACR (az acr build) ..."
 az acr build -r "$ACR" -t "lodestar:$TAG" "$ROOT" -o none
 
@@ -36,6 +51,9 @@ p = {k: {"value": v} for k, v in {
   "dbAdminPassword": "$(val db-password "$(gen 30)")", "apiKeys": "$API_KEYS",
   "webhookSecret": "$(val webhook-secret "$(gen 40)")", "sessionSecret": "$(val session-secret "$(gen 48)")",
   "metricsToken": "$(val metrics-token "$(gen 32)")", "anthropicApiKey": "${ANTHROPIC_API_KEY:-}", "customPublicUrl": "${PUBLIC_URL:-}",
+  "privateNetwork": "$PRIVATE_NETWORK" == "true",
+  "allowedIngressCidrs": [c for c in "${ALLOWED_CIDRS:-}".split(",") if c],
+  "storageAllowedIps": [c for c in "${STORAGE_IPS:-}".split(",") if c],
 }.items()}
 import os
 settings = os.environ.get("SETTINGS") or "$HERE/settings.json"

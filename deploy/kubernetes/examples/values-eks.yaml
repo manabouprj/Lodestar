@@ -1,0 +1,24 @@
+# EKS: RDS for PostgreSQL, S3, Secrets Manager via the CSI driver (ASCP), IAM Roles for Service Accounts
+# (or EKS Pod Identity), Claude through Amazon Bedrock, ALB with AWS WAF in front.
+image: {repository: <account>.dkr.ecr.<region>.amazonaws.com/lodestar, digest: "sha256:<digest>"}
+serviceAccount:
+  annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::<account>:role/lodestar-app"}
+  automountServiceAccountToken: true          # IRSA projects a web identity token
+database: {host: <instance>.<id>.<region>.rds.amazonaws.com, user: lodestar_app, sslmode: require}
+objectStorage:
+  dropUrl: s3://<bucket>/drops
+  reportsUrl: s3://<bucket>/reports
+env: {LODESTAR_LLM_PROVIDER: bedrock, AWS_REGION: "<region>", LODESTAR_LOG_FORMAT: json}
+secrets:
+  csi: {enabled: true, secretProviderClass: lodestar-secrets-manager}
+ingress:
+  enabled: true
+  className: alb
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account>:certificate/<id>
+    alb.ingress.kubernetes.io/wafv2-acl-arn: arn:aws:wafv2:<region>:<account>:regional/webacl/lodestar/<id>
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+  hosts: [{host: lodestar.example.com, paths: [{path: /, pathType: Prefix}]}]

@@ -1,0 +1,119 @@
+# LODESTAR cloud simulation: the production shape of any cloud, on one machine, with FICTIONAL data.
+#
+#   deploy/compose/cloud-sim.sh up      generate local secrets, build, seed, start, smoke-test
+#   deploy/compose/cloud-sim.sh down    stop and delete everything (volumes included)
+#
+#  browser / API ──► api (2 replicas, read-only, non-root) ──► postgres (managed DB stand-in)
+#                     ▲                     │
+#  scheduler ─────────┘                     └──► s3 (SeaweedFS: S3 / Blob / GCS stand-in) ◄── seed (synthetic exports)
+#
+# Same image, same config keys and same secret handling as the cloud templates in deploy/: Postgres over the
+# network, exports and reports in object storage, secrets mounted as files (*_FILE), nothing on local disk.
+# Swap the S3 stand-in for Azurite (az://) or fake-gcs-server (gs://) with the profiles below.
+name: lodestar-cloud-sim
+
+x-lodestar: &lodestar
+  image: lodestar:2.5.0
+  environment: &env
+    LODESTAR_CONFIG: /app/config/lodestar.cloud-sim.yaml
+    LODESTAR_NO_DOTENV: "1"
+    LODESTAR_DB_HOST: postgres
+    LODESTAR_DB_USER: lodestar
+    LODESTAR_DB_NAME: lodestar
+    LODESTAR_DB_SSLMODE: disable                 # a managed database requires TLS: keep the default (require)
+    LODESTAR_DB_PASSWORD_FILE: /run/secrets/db_password
+    LODESTAR_API_KEYS_FILE: /run/secrets/api_keys
+    LODESTAR_SESSION_SECRET_FILE: /run/secrets/session_secret
+    LODESTAR_WEBHOOK_SECRET_FILE: /run/secrets/webhook_secret
+    LODESTAR_METRICS_TOKEN_FILE: /run/secrets/metrics_token
+    LODESTAR_DROP_URL: ${LODESTAR_DROP_URL:-s3://lodestar/drops}
+    LODESTAR_REPORTS_URL: ${LODESTAR_REPORTS_URL:-s3://lodestar/reports}
+    LODESTAR_REPORTS_DIR: /tmp/reports
+    LODESTAR_ASSETS_PATH: /seed/assets.csv
+    LODESTAR_SECURE_COOKIES: "false"             # plain http on localhost only
+    LODESTAR_LOG_FORMAT: json
+    LODESTAR_S3_ENDPOINT_URL: http://s3:8333
+    AWS_ACCESS_KEY_ID: lodestar-sim
+    AWS_SECRET_ACCESS_KEY_FILE: /run/secrets/s3_secret_key
+    AWS_DEFAULT_REGION: us-east-1
+    AZURE_STORAGE_CONNECTION_STRING: ${AZURE_STORAGE_CONNECTION_STRING:-}
+    STORAGE_EMULATOR_HOST: ${STORAGE_EMULATOR_HOST:-}
+    GOOGLE_CLOUD_PROJECT: lodestar-sim
+  secrets: [db_password, api_keys, session_secret, webhook_secret, metrics_token, s3_secret_key]
+  volumes:
+    - ./lodestar.cloud-sim.yaml:/app/config/lodestar.cloud-sim.yaml:ro
+    - seed:/seed:ro
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: lodestar
+      POSTGRES_DB: lodestar
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "lodestar"], interval: 3s, retries: 30}
+
+  s3:
+    image: chrislusf/seaweedfs:3.97
+    command: ["server", "-s3", "-s3.config=/run/secrets/s3_config", "-dir=/data", "-volume.max=8"]
+    secrets: [s3_config]
+    volumes: [s3:/data]
+    healthcheck: {test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -q 403 || wget -q -O /dev/null http://127.0.0.1:8333/"], interval: 3s, retries: 40}
+
+  seed:
+    <<: *lodestar
+    user: "10001"
+    command: ["python", "-m", "lodestar", "seed-drops", "--drops", "${LODESTAR_DROP_URL:-s3://lodestar/drops}",
+              "--assets", "/seed/assets.csv", "--create-bucket"]
+    volumes: [seed:/seed]
+    restart: "no"
+    depends_on: {s3: {condition: service_healthy}, seed-perms: {condition: service_completed_successfully}}
+
+  seed-perms:                                   # the named volume starts root-owned; hand it to the app user
+    image: lodestar:2.5.0
+    user: "0"
+    command: ["sh", "-c", "chown 10001:10001 /seed"]
+    volumes: [seed:/seed]
+    restart: "no"
+
+  api:
+    <<: *lodestar
+    command: ["python", "-m", "lodestar", "serve", "--host", "0.0.0.0", "--port", "8080", "--forwarded-allow-ips", "*"]   # reachable only through the gateway
+    deploy: {replicas: 2}
+    expose: ["8080"]
+    depends_on: {postgres: {condition: service_healthy}, seed: {condition: service_completed_successfully}}
+
+  scheduler:
+    <<: *lodestar
+    command: ["python", "-m", "lodestar", "schedule", "--tick-minutes", "15"]
+    environment:
+      <<: *env
+      LODESTAR_FILE_SETTLE_SECONDS: "0"          # the seed job has finished writing before the first tick
+    depends_on: {postgres: {condition: service_healthy}, seed: {condition: service_completed_successfully}}
+
+  gateway:                                      # stands in for the cloud load balancer: one port, two replicas
+    image: nginx:1.27-alpine
+    ports: ["127.0.0.1:${LODESTAR_SIM_PORT:-8080}:8080"]
+    volumes: [./nginx.cloud-sim.conf:/etc/nginx/conf.d/default.conf:ro]
+    depends_on: [api]
+
+secrets:
+  db_password: {file: ./.secrets/db_password}
+  api_keys: {file: ./.secrets/api_keys}
+  session_secret: {file: ./.secrets/session_secret}
+  webhook_secret: {file: ./.secrets/webhook_secret}
+  metrics_token: {file: ./.secrets/metrics_token}
+  s3_secret_key: {file: ./.secrets/s3_secret_key}
+  s3_config: {file: ./.secrets/s3.json}
+
+volumes:
+  pg:
+  s3:
+  seed:

@@ -49,7 +49,38 @@ jobs:
       # whose engine data wrongly flagged every PostgreSQL major version as deprecated
       - run: pipx run --spec cfn-lint==1.63.0 cfn-lint deploy/aws/lodestar.yaml
       - run: az bicep build --file deploy/azure/main.bicep --stdout > /dev/null
-      - run: bash -n deploy/azure/deploy.sh && bash -n deploy/aws/deploy.sh
+      - run: bash -n deploy/azure/deploy.sh && bash -n deploy/aws/deploy.sh && bash -n deploy/gcp/deploy.sh
+  any-cloud:
+    # object storage against S3 / Azure Blob / GCS emulators, the Helm chart and the Google Cloud Terraform
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1          # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97      # v7.0.0
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements-dev.txt -r requirements-cloud.txt
+      - name: object storage on emulators
+        run: |
+          eval "$(scripts/emulators.sh up)"
+          pytest -q tests/test_any_cloud.py
+      - name: Helm chart
+        run: |
+          helm() { docker run --rm -v "$PWD:/c" -w /c alpine/helm:3.16.4 "$@"; }
+          helm lint deploy/kubernetes/helm/lodestar --set secrets.existingSecret=lodestar
+          for v in deploy/kubernetes/examples/values-*.yaml; do
+            helm template lodestar deploy/kubernetes/helm/lodestar -f "$v" > /dev/null
+          done
+          # without a secret source the chart must refuse to render
+          if helm template lodestar deploy/kubernetes/helm/lodestar > /dev/null 2>&1; then
+            echo "::error::the chart rendered without a secret source"; exit 1
+          fi
+      - name: Google Cloud Terraform
+        run: |
+          tf() { docker run --rm -v "$PWD/deploy/gcp:/w" -w /w hashicorp/terraform:1.9.8 "$@"; }
+          tf fmt -check -recursive
+          tf init -backend=false -input=false
+          tf validate
   windows:
     # many teams run LODESTAR on a Windows host (Task Scheduler): the lock must install there
     runs-on: windows-latest

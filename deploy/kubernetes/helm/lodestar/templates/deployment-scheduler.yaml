@@ -1,0 +1,35 @@
+{{- if .Values.scheduler.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "lodestar.fullname" . }}-scheduler
+  labels: {{- include "lodestar.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scheduler
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "lodestar.selector" . | nindent 6 }}
+      app.kubernetes.io/component: scheduler
+  template:
+    metadata:
+      labels: {{- include "lodestar.selector" . | nindent 8 }}
+        app.kubernetes.io/component: scheduler
+        {{- with .Values.podLabels }}{{ toYaml . | nindent 8 }}{{- end }}
+      annotations:
+        checksum/config: {{ .Values.config.inline | sha256sum | trunc 16 }}
+        {{- with .Values.podAnnotations }}{{ toYaml . | nindent 8 }}{{- end }}
+    spec:
+      {{- include "lodestar.podSpecCommon" . | nindent 6 }}
+      containers:
+        - name: scheduler
+          image: {{ include "lodestar.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "lodestar", "schedule", "--tick-minutes", "{{ .Values.scheduler.tickMinutes }}"]
+          env: {{- include "lodestar.env" . | nindent 12 }}
+          volumeMounts: {{- include "lodestar.volumeMounts" . | nindent 12 }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          resources: {{- toYaml .Values.scheduler.resources | nindent 12 }}
+      volumes: {{- include "lodestar.volumes" . | nindent 8 }}
+{{- end }}
