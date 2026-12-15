@@ -96,6 +96,7 @@ FORBIDDEN_KAFKA = {"enable.ssl.certificate.verification": "false", "ssl.endpoint
 
 class KafkaSource:
     """settings: bootstrap_servers, topic, start_from (latest | earliest, first run only), group_id (lodestar),
+    read_timeout_seconds (30: how long one run keeps fetching while messages it saw on the broker are still unread),
     kafka: {extra librdkafka settings, e.g. security.protocol: SASL_SSL, sasl.mechanisms: SCRAM-SHA-512,
     sasl.username, sasl.password}. TLS is required unless the broker is on this machine (local tests)."""
 
@@ -135,14 +136,33 @@ class KafkaSource:
             start = k.OFFSET_BEGINNING if self.settings.get("start_from") == "earliest" else k.OFFSET_END
             parts = sorted(tmd.partitions)
             consumer.assign([k.TopicPartition(self.topic, p, int(positions.get(f"{self.topic}:{p}", start))) for p in parts])
+            # Where each partition ends now. A real broker can answer the first fetches empty while the consumer
+            # connects to the partition leaders, so an empty batch ends the read only once every partition has been
+            # read to this mark (or the read deadline passed), not at the first empty poll.
+            ends: dict[int, int] = {}
+            for p in parts:
+                low, high = consumer.get_watermark_offsets(k.TopicPartition(self.topic, p), timeout=10)
+                pos = positions.get(f"{self.topic}:{p}")
+                first = low if self.settings.get("start_from") == "earliest" else high
+                if int(high) > int(first if pos is None else pos):
+                    ends[p] = int(high)
+            deadline = time.monotonic() + float(self.settings.get("read_timeout_seconds", 30))
             while len(out.payloads) < max_messages:
-                batch = consumer.consume(num_messages=min(500, max_messages - len(out.payloads)), timeout=poll_timeout)
+                batch = consumer.consume(num_messages=min(500, max_messages - len(out.payloads)),
+                                         timeout=max(float(poll_timeout), 0.5))
                 if not batch:
-                    break
+                    behind = [p for p, end in ends.items() if int(out.positions.get(f"{self.topic}:{p}", -1)) < end]
+                    if not behind or time.monotonic() > deadline:
+                        break
+                    continue
                 for m in batch:
                     err = m.error()
                     if err is not None:
                         if err.code() == k.KafkaError._PARTITION_EOF:
+                            continue
+                        if err.code() == k.KafkaError.GROUP_AUTHORIZATION_FAILED:
+                            # LODESTAR keeps its own positions and commits nothing, so it never needs the consumer
+                            # group; the client still looks the group up. A read-only login without group rights works.
                             continue
                         raise RuntimeError(f"Kafka error: {err}")
                     out.payloads.append(m.value() or b"")

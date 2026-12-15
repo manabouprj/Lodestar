@@ -33,6 +33,37 @@ Day-one setup is in [QUICKSTART.md](QUICKSTART.md).
   [DEPLOY_AWS.md](DEPLOY_AWS.md), [DEPLOY_GCP.md](DEPLOY_GCP.md) and
   [DEPLOY_KUBERNETES.md](DEPLOY_KUBERNETES.md).
 
+### Database logins (PostgreSQL)
+
+LODESTAR uses two PostgreSQL logins, and every template (Compose cloud simulation, Helm chart, Azure, AWS and
+Google Cloud) sets both up:
+
+| Login | Used by | Rights |
+| --- | --- | --- |
+| Administrator (`lodestar_admin`, the Azure admin, the RDS master user) | `lodestar db-migrate`, once per deployment | Owns the tables; applies schema changes |
+| Application (`lodestar_app`) | API and scheduler | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on the LODESTAR tables only |
+
+`lodestar db-migrate` runs before the API and scheduler start (a Compose service, a Helm pre-install and
+pre-upgrade Job, an ECS container the tasks wait for, a Container Apps init container, a Cloud Run job). It
+applies the schema as the administrator, then creates the application login or resets its password, and grants
+it run-time rights only. It is safe to run on every deployment and from several tasks at once. To rotate the
+application password, change the secret and run it again.
+
+| Setting | Meaning |
+| --- | --- |
+| `LODESTAR_DATABASE_ADMIN_URL`, or `LODESTAR_DB_ADMIN_USER` + `LODESTAR_DB_ADMIN_PASSWORD` (or `_FILE`) | Administrator, with `LODESTAR_DB_HOST`, `_PORT`, `_NAME`, `_SSLMODE` |
+| `LODESTAR_DB_USER` (default `lodestar_app`) + `LODESTAR_DB_PASSWORD` (or `_FILE`) | Application login |
+
+Only the migration job gets the administrator password. If the API or scheduler finds the schema older than
+the release, it stops and says to run `lodestar db-migrate`. `lodestar doctor` reports whether the login it
+connects with has run-time rights only.
+
+On a managed server the administrator is not a superuser. PostgreSQL 16 and later then let it change only
+logins it created (or was granted `WITH ADMIN OPTION`), so if `lodestar_app` already exists from an earlier
+install, `db-migrate` stops with the `GRANT` to run, or you can set `LODESTAR_DB_USER` to a new name. Tables
+owned by the application login from 2.5's `least-privilege.sql` are moved to the administrator where
+PostgreSQL allows it; otherwise the job prints the `REASSIGN OWNED` to run.
+
 ### Several replicas on one host (cloud simulation)
 
 `deploy/compose/cloud-sim.sh up` runs the cloud shape on one machine with fictional data: PostgreSQL,

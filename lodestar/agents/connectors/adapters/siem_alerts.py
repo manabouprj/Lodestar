@@ -28,6 +28,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+
 from ....models import ControlHealth, Domain
 from ....siem import queries as Q
 from ....siem.grouping import AlertGroup
@@ -141,9 +143,20 @@ class SplunkAlertsAdapter(SplunkSearchAdapter):
         spl = spl.strip()
         if not spl.startswith(("search ", "|")):
             spl = "search " + spl
-        r = request_with_retry(c, "POST", f"{_secure(self.settings['base_url'], 'base_url')}/services/search/jobs/export",
-                               data={"search": spl, "output_mode": "json", "earliest_time": earliest, "latest_time": "now"},
-                               headers={"Authorization": f"Bearer {self.settings['token']}"})
+        try:
+            r = request_with_retry(c, "POST", f"{_secure(self.settings['base_url'], 'base_url')}/services/search/jobs/export",
+                                   data={"search": spl, "output_mode": "json", "earliest_time": earliest, "latest_time": "now"},
+                                   headers={"Authorization": f"Bearer {self.settings['token']}"})
+        except httpx.HTTPStatusError as exc:
+            # Splunk rejects a search it cannot parse (an unknown macro: Enterprise Security missing) with HTTP 400
+            # and the reason in the body; pass the reason on instead of a bare status code.
+            if exc.response.status_code != 400:
+                raise
+            try:
+                msgs = [str(m.get("text")) for m in exc.response.json().get("messages") or []]
+            except ValueError:
+                msgs = []
+            raise RuntimeError(f"Splunk search refused: {'; '.join(msgs)[:300] or exc}") from exc
         out = []
         for line in r.text.splitlines():
             line = line.strip()

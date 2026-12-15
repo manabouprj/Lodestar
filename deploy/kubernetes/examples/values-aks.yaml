@@ -5,7 +5,13 @@ serviceAccount:
   annotations: {azure.workload.identity/client-id: "<user-assigned-identity-client-id>"}
   automountServiceAccountToken: true          # Workload ID projects a token into the pod
 podLabels: {azure.workload.identity/use: "true"}
-database: {host: <server>.postgres.database.azure.com, user: lodestar_app, sslmode: require}
+database:
+  host: <server>.postgres.database.azure.com
+  user: lodestar_app
+  sslmode: require
+  migrate:                        # `lodestar db-migrate` before each install/upgrade, as the administrator
+    adminUser: <admin-login>
+    existingSecret: lodestar-db-admin   # key LODESTAR_DB_ADMIN_PASSWORD; Key Vault secret synced into a Kubernetes Secret (External Secrets), or created by hand
 objectStorage:
   dropUrl: az://<storage-account>/lodestar/drops
   reportsUrl: az://<storage-account>/lodestar/reports

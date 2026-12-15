@@ -26,10 +26,28 @@ Design and operations in `docs/SIEM_AT_SCALE.md`.
 * **Diagrams** `docs/architecture/siem-hld.png` and `siem-flow.png`.
 * Optional extra `siem` (`confluent-kafka`, `boto3`).
 
+* **Limited database login by default.** `lodestar db-migrate` applies the schema as the administrator and
+  gives the application login (`lodestar_app`) `SELECT`, `INSERT`, `UPDATE`, `DELETE` only. The Compose cloud
+  simulation, Helm chart and the Azure, AWS and Google Cloud templates run it as a separate job before the app
+  starts, and only that job gets the administrator password. The app refuses to start on an older schema, and
+  `lodestar doctor` reports the login's rights. Replaces `deploy/sql/least-privilege.sql`.
+  `LODESTAR_DB_USER` now defaults to `lodestar_app` (was `lodestar`) when the URL is built from parts.
+* **Real-service tests** (`scripts/real-services.sh`, `tests/test_real_services.py`): Kafka with SASL_SSL and
+  ACLs, PostgreSQL 16, and Splunk Enterprise standing in for Splunk ES, in containers with synthetic data. CI runs
+  Kafka and PostgreSQL; Splunk runs only where its General Terms have been accepted. CI also runs the cloud
+  simulation.
+
 ### Changed
 
 * Object storage listing can recurse into dated folders (`y=/m=/d=/h=`); local keys are relative paths.
 * The Entra token helper accepts a sovereign-cloud `authority`.
+
+### Fixed
+
+* `siem_queue` on a real Kafka broker stopped at the first empty poll instead of reading to the end of each
+  partition, and failed when the login had no consumer-group ACL (LODESTAR commits no offsets, so it needs none).
+* `splunk_alerts` now reports Splunk's reason when a search is refused (HTTP 400), such as a missing macro.
+* `lodestar doctor` crashed in live mode when the CMDB had crown-jewel assets.
 
 ## 2.5.0 - 2026-12-15
 

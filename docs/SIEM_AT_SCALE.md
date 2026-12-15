@@ -104,7 +104,7 @@ Both paths share the same pipeline (`lodestar/siem/pipeline.py`):
 | Backend | Sentinel side | Splunk side | LODESTAR reads with |
 |---|---|---|---|
 | `eventhubs` | Workspace data export rule for `SecurityAlert` (check the current list of tables data export supports), or an automation rule with a Logic App that posts each new alert or incident | a custom alert action or SOAR playbook | the Event Hubs **Kafka endpoint** (Standard tier or above), SAS policy with *Listen* only, its own consumer group |
-| `kafka` | Logic App or Function | alert action, SOAR or a Kafka connector | `confluent-kafka`, TLS required (`SSL` or `SASL_SSL`) |
+| `kafka` | Logic App or Function | alert action, SOAR or a Kafka connector | `confluent-kafka`, TLS required (`SSL` or `SASL_SSL`); ACLs: *Read* and *Describe* on the topic, no consumer-group ACL (LODESTAR commits nothing) |
 | `kinesis` | (AWS-hosted SIEM pipelines) | alert action or Firehose | `boto3`, `kinesis:ListShards`, `GetShardIterator`, `GetRecords` on the one stream |
 | `objstore` | data export to a storage account (`y=/m=/d=/h=` folders) | scheduled export | `az://`, `s3://`, `gs://` or a folder, read in key order |
 
@@ -353,14 +353,26 @@ Tested (`tests/test_siem_at_scale.py`, all on synthetic, fictional data from `lo
 * `siem_queue` on Kafka (an in-memory stand-in for the client library), Event Hubs (connection settings),
   Kinesis (moto, the AWS mock) and object storage: positions, lag, carried groups, closing after the
   window, poison and oversized messages, TLS enforcement.
+* **Real services in containers** (`tests/test_real_services.py`, `scripts/real-services.sh`, synthetic data):
+  * Kafka 3.9 (KRaft) with `SASL_SSL`, SCRAM-SHA-512, a private CA and ACLs that allow only *Read* and
+    *Describe* on `lodestar-*` topics: incremental runs over 3 partitions, lag, `start_from: latest`, a
+    poison message, writes refused, a topic outside the ACL reported as not readable, TLS verified. Runs in CI.
+  * Splunk Enterprise 9.4 with a `notable` macro over an index standing in for Splunk ES, a token for a role
+    that can read only `notable*`, and TLS from a private CA: LODESTAR's own SPL over 20,000 notables gives
+    the same groups and counts as the Python reference, the budget cap marks the pull incomplete, and a
+    missing macro, an untrusted certificate and a bad token each fail with the reason. **Not in CI**: Splunk
+    starts only where someone has accepted the Splunk General Terms (`SPLUNK_START_ARGS=--accept-license`).
+  * Found by these runs and fixed: the Kafka reader stopped at the first empty poll on a real broker, and
+    failed when the login had no consumer-group ACL; Splunk's reason for a refused search (HTTP 400) was lost.
+  * Python 3.13 checks certificates strictly: a private CA needs `keyUsage` and `basicConstraints` marked
+    critical, and server certificates need an authority key identifier.
 
 Not tested, and to do in the first week on your own SIEM:
 
-* **The KQL and SPL have not run on a real Sentinel workspace or Splunk ES search head.** They follow the
-  documented schemas, but the emulator checks their shape and filters, not the query engines. Run
-  `lodestar check-ingestion` and compare a few findings with the SIEM.
-* **No real Kafka broker, Event Hubs namespace or Kinesis stream** was used. The Kafka path uses the real
-  `confluent-kafka` API shape through a stand-in; Kinesis uses moto.
+* **The KQL has not run on a real Sentinel workspace**: Sentinel is still tested against the emulator only.
+  The SPL has run on real Splunk Enterprise, but not on Splunk ES itself, whose `notable` macro adds
+  enrichment the stand-in does not. Run `lodestar check-ingestion` and compare a few findings with the SIEM.
+* **No real Event Hubs namespace or Kinesis stream** was used (Event Hubs speaks Kafka; Kinesis uses moto).
 * **Sentinel data export coverage** of `SecurityAlert` and `SecurityIncident`, and Splunk's push options,
   depend on your versions and licences.
 * **Real alert distributions** differ from the synthetic ones; the reduction you see depends on them.

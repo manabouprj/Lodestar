@@ -279,7 +279,7 @@ sequenceDiagram
 | Application | API keys with roles, OIDC, sessions with CSRF, HMAC on webhooks and chat, sign-in throttle, request size limits, security headers | `lodestar/api` |
 | Identity | Managed identity, task role, workload identity; no cloud keys | all templates |
 | Secrets | Files, not environment variables, where the platform allows it (Azure, GCP, Kubernetes, Compose); ECS injects into the environment | `load_secret_files` |
-| Data | Database and buckets private, encrypted, versioned; storage access scoped to `drops/` and `reports/`; least-privilege database login script | templates, [`deploy/sql/least-privilege.sql`](../../deploy/sql/least-privilege.sql) |
+| Data | Database and buckets private, encrypted, versioned; storage access scoped to `drops/` and `reports/`; the app connects as a login with table rights only; schema changes run as the administrator in a separate migration job | templates, [`lodestar db-migrate`](../PRODUCTION.md#database-logins-postgresql) |
 | Runtime | Non-root uid 10001, read-only root filesystem, no capabilities, seccomp, `/tmp` only | Dockerfile, Helm chart, AWS and Azure templates |
 | Supply chain | Actions pinned to commit SHAs, immutable ECR tags with scan on push, image digest pinning in Helm and GCP | CI, templates |
 

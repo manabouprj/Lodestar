@@ -79,3 +79,46 @@ def test_generated_sentinel_connector_runs(tmp_path, monkeypatch):
     assert f.asset_id == "SCADA-HMI-01"                       # short name resolved through the CMDB alias
     edr = next(c for c in res.controls if c.domain.value == "edr")
     assert edr.coverage_pct == 97.5 and res.snapshot.kri_sources.get("edr_coverage_pct") == "connector:edr"
+
+
+def test_init_replaces_the_published_example_secrets(tmp_path):
+    """The demo setup copies .env.example to .env; a live install must not keep its public "change-me" keys."""
+    from lodestar.config import ROOT as REPO
+    from lodestar.config import example_secrets
+    from lodestar.onboarding import _read_env
+    example = (REPO / ".env.example").read_text(encoding="utf-8")
+    (tmp_path / ".env").write_text(example + "MY_OWN_VALUE=keep-me\n", encoding="utf-8")
+    assert set(example_secrets(_read_env(tmp_path / ".env"))) == {
+        "LODESTAR_API_KEYS", "LODESTAR_SESSION_SECRET", "LODESTAR_WEBHOOK_SECRET", "LODESTAR_METRICS_TOKEN"}
+    out = init(org="Acme Bank", vertical="banking", siem="sentinel", domains=["edr"], primary_domain=None,
+               root=tmp_path, out=tmp_path / "config" / "lodestar.yaml")
+    env = _read_env(tmp_path / ".env")
+    assert example_secrets(env) == []
+    assert env["MY_OWN_VALUE"] == "keep-me"
+    text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert text.count("LODESTAR_API_KEYS=") == 1 and "change-me" not in text.split("# ---- added")[1]
+    assert "LODESTAR_API_KEYS" in out["generated"]
+
+
+def test_live_api_refuses_to_start_with_example_secrets(monkeypatch):
+    import pytest
+
+    from lodestar.api import app as app_mod
+    monkeypatch.setattr(app_mod, "get_settings", lambda: type("S", (), {"mode": "live"})())
+    monkeypatch.setenv("LODESTAR_SESSION_SECRET", "x" * 48)
+    monkeypatch.setenv("LODESTAR_API_KEYS", "ciso:change-me-32-chars-minimum-aaaaaaa")
+    with pytest.raises(RuntimeError, match="LODESTAR_API_KEYS"):
+        app_mod._check_production_settings()
+    monkeypatch.setenv("LODESTAR_API_KEYS", "ciso:" + "r" * 32)
+    app_mod._check_production_settings()
+
+
+def test_env_example_has_no_inline_comments():
+    """Docker Compose's env_file keeps `KEY=   # note` as the value '# note' (LODESTAR_DATABASE_URL then failed
+    the Docker quick start); comments go on their own line."""
+    import re
+
+    from lodestar.config import ROOT as REPO
+    bad = [ln for ln in (REPO / ".env.example").read_text(encoding="utf-8").splitlines()
+           if re.match(r"^[A-Z_0-9]+=.*\s#", ln)]
+    assert bad == []

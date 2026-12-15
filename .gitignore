@@ -35,3 +35,4 @@ deploy/gcp/.terraform.lock.hcl
 deploy/gcp/*.tfstate
 deploy/gcp/*.tfstate.*
 deploy/gcp/*.auto.tfvars
+deploy/compose/.real-services/

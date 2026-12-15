@@ -265,13 +265,27 @@ def _database_url(raw: dict[str, Any]) -> str | None:
     return url
 
 
+GENERATED_SECRETS = ("LODESTAR_API_KEYS", "LODESTAR_SESSION_SECRET", "LODESTAR_WEBHOOK_SECRET", "LODESTAR_METRICS_TOKEN")
+
+
+def is_example_secret(value: str | None) -> bool:
+    """True for the published placeholders in .env.example ("change-me-..."), which anyone can read."""
+    return "change-me" in (value or "").lower()
+
+
+def example_secrets(env: dict[str, str] | None = None) -> list[str]:
+    """Names of LODESTAR's own secrets that still hold a .env.example placeholder."""
+    env = os.environ if env is None else env
+    return [k for k in GENERATED_SECRETS if is_example_secret(env.get(k))]
+
+
 def _database_url_from_parts() -> str:
     """Build the URL from LODESTAR_DB_HOST / _PORT / _NAME / _USER / _PASSWORD / _SSLMODE. Cloud secret stores
     (AWS RDS managed master secret, Key Vault) hand out the password on its own, often with characters that
     must be escaped inside a URL."""
     from urllib.parse import quote
     env = os.environ.get
-    user, pw = env("LODESTAR_DB_USER", "lodestar"), env("LODESTAR_DB_PASSWORD", "")
+    user, pw = env("LODESTAR_DB_USER", "lodestar_app"), env("LODESTAR_DB_PASSWORD", "")  # see dbsetup
     auth = quote(user, safe="") + (":" + quote(pw, safe="") if pw else "")
     return (f"postgresql://{auth}@{env('LODESTAR_DB_HOST')}:{env('LODESTAR_DB_PORT', '5432')}/"
             f"{quote(env('LODESTAR_DB_NAME', 'lodestar'), safe='')}?sslmode={env('LODESTAR_DB_SSLMODE', 'require')}")
