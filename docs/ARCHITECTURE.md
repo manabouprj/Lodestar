@@ -34,7 +34,10 @@ scheduler and CLI never run the same organisation twice at once):
 AssetContext ─► 21 ConnectorAgents ─► ThreatHunt* ─► DataQuality ─► IngestionMonitor ─► Lifecycle ─► ThreatIntel ─► ControlAssurance
              ─► Correlation ─► Prioritization ─► ComplianceMapping ─► Action ─► Decision ─► Store
                                                                      * optional, needs a SIEM (threat_hunt.enabled)
-On demand / on schedule: Reporting, Narrative, ChatOps (Slack, Teams, dashboard, CLI), escalations, ingestion alerts, backups.
+After the store: workflow automation compares the run with the previous one and queues the workflows its events match
+(alerts, escalations, overdue and cleared notices, approved-ticket retries, briefs, reports; see AUTOMATION.md).
+Human verdicts, webhook pushes and the calendar raise events too; the scheduler drains the queue with retries.
+On demand: Reporting, Narrative, ChatOps (Slack, Teams, dashboard, CLI), backups.
 Read by AI assistants: the MCP server at /mcp/ (read-only tools over the stored results, see MCP.md).
 ```
 
@@ -46,6 +49,7 @@ Read by AI assistants: the MCP server at /mcp/ (read-only tools over the stored 
 | IngestionMonitor | Every source gets a state (healthy, retrying, failing, stale, volume_drop, volume_spike, degraded, awaiting_data) from this fetch and its history. Failing, stale and volume-drop sources raise a coverage-gap finding and an alert; see [INGESTION_OPERATIONS.md](INGESTION_OPERATIONS.md). |
 | Lifecycle | First-seen is sticky across runs. Snapshot sources resolve an item after N consecutive complete pulls without it; incremental sources close items when the source says so, or expire alerts after N days. Carried-forward items are re-scored every run. |
 | Prioritization → Decision | Score, horizon and "why", attack paths, framework impact, drafted actions and the decisions only a human may take. |
+| Workflow automation | Every change between runs, every verdict, webhook push and calendar boundary becomes an event with a stable key; workflows queue allow-listed steps in `automation_jobs`, run once, in order, retried with back-off and parked as dead after `max_attempts`. Tickets open only for approved decisions. See [AUTOMATION.md](AUTOMATION.md). |
 | Metrics | Each KRI carries its provenance (connector KPI, measured by LODESTAR from history, manual with an expiry, or **not measured**). Unmeasured KRIs lower the posture score and mark it provisional. |
 
 ### Data model (abridged)

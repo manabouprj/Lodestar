@@ -3,7 +3,8 @@
 Authorisation: any analyst may decide operational items; risk acceptance,
 regulatory (breach / STR) and safety-critical (OT) decisions require the
 `ciso` role. Every verdict is audit-logged with the channel it came from.
-Only an *approved* verdict releases the linked action to ITSM.
+Only an *approved* verdict releases the linked action to ITSM. Every verdict is also queued as a
+`decision.decided` event for workflow automation (notice to the channel, retry of a failed ITSM hand-off).
 """
 from __future__ import annotations
 
@@ -74,7 +75,26 @@ def record(store: Store, result: PipelineResult, decision_id: str, choice: str, 
     store.audit(f"{channel}:{actor or role}", "decision_recorded",
                 {"org": result.org_name, **{k: v for k, v in out.items() if k != "itsm"}, "note": note[:500]})
     d.update({"status": status, "choice": match, "decided_by": role})
+    _queue_verdict(store, result.org_name, d, out, channel)
     return out
+
+
+def _queue_verdict(store: Store, org: str, d: dict[str, Any], out: dict[str, Any], channel: str) -> None:
+    """Hand the verdict to workflow automation (decision.decided): tell the channel, retry a failed ITSM hand-off."""
+    from datetime import datetime, timezone
+
+    from .automation import Event, decision_data, enqueue_event
+    itsm = out.get("itsm") or {}
+    ticket = itsm.get("ticket")
+    failed = bool(itsm.get("error"))
+    note = f"- ticket {ticket}" if ticket else ("- ticket hand-off failed, retrying" if failed else "")
+    now = datetime.now(timezone.utc)
+    try:
+        enqueue_event(store, Event("decision.decided", org, f"{d['decision_id']}:{out['status']}:{now.isoformat()}", {
+            **decision_data(d), "status": out["status"], "choice": out["choice"], "role": out["role"],
+            "channel": channel, "itsm_failed": failed, "ticket": ticket, "ticket_note": note}, now))
+    except Exception as exc:     # the verdict stands even if the queue is unavailable
+        store.audit("automation", "enqueue_failed", {"org": org, "decision_id": d["decision_id"], "error": redact(exc)})
 
 
 def overlay(store: Store, result: PipelineResult) -> PipelineResult:

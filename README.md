@@ -78,6 +78,102 @@ entities and channels changes.
 Only an approved verdict releases a ticket to ITSM, and ITSM starts in dry-run mode. See
 [docs/HUMAN_IN_THE_LOOP.md](docs/HUMAN_IN_THE_LOOP.md).
 
+## Workflow automation, end to end
+
+Nobody has to push work through LODESTAR. Every stored run, human verdict, webhook push and calendar
+boundary becomes an **event**. **Workflows** match events and queue their **steps** in a durable queue
+in the store. The scheduler runs the queue, retries failures with back-off and reports what gave up.
+People still make every decision: automation moves information and approved work, never a control.
+
+```mermaid
+flowchart LR
+    subgraph T[Triggers]
+        TICK[Scheduler tick<br/>every 15 min]
+        CAL[Calendar<br/>brief hour, Monday, 1st, quarter]
+        HOOK[Signed webhook push<br/>/api/ingest/domain]
+        HUMAN[Human verdict<br/>dashboard, Slack, Teams]
+        MANUAL[Manual run<br/>CLI or POST /api/run]
+    end
+    subgraph P[Agent pipeline]
+        RUN[Connectors, correlation,<br/>prioritisation, actions,<br/>Decision desk]
+    end
+    subgraph A[Workflow automation]
+        DIFF[Compare with previous run]
+        EV[Events<br/>decision.raised, attack_path.new,<br/>decision.cleared, run.completed ...]
+        WF[Workflows<br/>built-in and configured]
+        Q[(automation_jobs<br/>idempotent queue)]
+        W[Worker in the scheduler<br/>retry with back-off, dead letter]
+    end
+    subgraph O[Outcomes]
+        CHAT[Slack / Teams<br/>alerts, brief, escalations]
+        ITSM[ServiceNow / Jira ticket<br/>approved decisions only]
+        REP[Reports, published<br/>to object storage]
+        EXT[Signed webhook to<br/>on-call or SOAR]
+        AUD[Audit log and<br/>/api/automation]
+    end
+    TICK --> RUN
+    MANUAL --> RUN
+    HOOK -->|urgent domain| Q
+    RUN --> DIFF --> EV
+    CAL --> EV
+    HUMAN --> EV
+    EV --> WF --> Q --> W
+    W --> CHAT
+    W --> ITSM
+    W --> REP
+    W --> EXT
+    W --> AUD
+    W -->|run_pipeline step| RUN
+    CHAT -.->|people decide| HUMAN
+```
+
+How one risk travels through the platform:
+
+| Stage | What happens | Automated by |
+|---|---|---|
+| 1. Intake | A scheduler tick fetches each source on its own cadence. A signed push from an urgent source (SOC, EDR, identity, e-mail, fraud, intel) runs the pipeline at once instead of waiting for the tick; pushes in the same 5 minutes share one run | `lodestar schedule`, `urgent-intake-run` workflow |
+| 2. Triage | Connector agents normalise, the pipeline correlates attack paths, ranks Today / This week / This month and drafts tickets | Agent pipeline |
+| 3. Change detection | The stored run is compared with the previous one: new decisions, new attack paths, findings new to Today, decisions that cleared, overdue decisions, sources that failed or recovered | `lodestar/automation.py` |
+| 4. Hand-off to people | A decision that needs a human now is posted with a one-tap button; owners are reminded at the escalation thresholds and told once when a deadline passes | `urgent-decision-alert`, `decision-escalation`, `overdue-decision-alert` |
+| 5. Decision | A named role records a verdict in the dashboard, Slack, Teams or the CLI. Role rules and the audit trail apply as before | Decision desk (human) |
+| 6. Execution | An approval releases the drafted ticket to ITSM. If the ITSM system is down, the hand-off is retried until the ticket exists, without duplicates. The channel is told what was decided and which ticket was opened | `approved-ticket-retry`, `verdict-notice` |
+| 7. Verification | When a later run no longer detects the risk behind a ticketed decision, the channel is told the ticket can be verified and closed | `risk-cleared-notice` |
+| 8. Reporting | Daily brief at `chatops.daily_brief_hour`; weekly, monthly and quarterly reports on calendar boundaries, published to `reporting.publish_url`, with a note in chat | `daily-brief`, `scheduled-reports` |
+| 9. Operations | Failing, stale or silent sources are alerted and their recovery announced; a failed run or a step that kept failing is reported with the command to retry it | `ingestion-alerts`, `run-failure-alert`, `dead-letter-alert` |
+
+What the automation layer guarantees:
+
+* **Once only.** Each event has a stable key (decision id, run time, calendar date), so a restart, two
+  replicas or a cron-style `schedule --once` never sends the same brief, alert or report twice.
+* **Durable and ordered.** Each step is a row in `automation_jobs`. The next step of a workflow is queued
+  only when the previous one succeeded, and later steps see earlier outputs (for example the ticket number).
+* **Retries and a dead letter.** Transient failures retry after 1, 2, 4, 8 minutes (configurable). After
+  `max_attempts` the step is parked as dead, announced in chat, and re-queued with
+  `lodestar automation retry <job>` or `POST /api/automation/jobs/{id}/retry`.
+* **Human in the loop, enforced in code.** There is no step that isolates, blocks, resets, patches or
+  notifies a regulator. The `ticket` step only runs for a verdict a human approved and re-checks that verdict
+  before it submits. Configuration cannot add new step types, and `lodestar validate` rejects unknown events,
+  unknown steps and non-HTTPS webhooks.
+* **Visible.** `lodestar automation list` shows every workflow, event and step; `lodestar automation status`
+  and `GET /api/automation` show the queue; every executed step is in the audit log.
+
+Add your own workflows, or switch off a built-in one, in `lodestar.yaml`:
+
+```yaml
+automation:
+  disable: [verdict-notice]
+  workflows:
+    - name: page-on-call-for-attack-path
+      on: attack_path.new
+      when: {score_gte: 80}
+      steps:
+        - webhook: {url: "${ONCALL_EVENTS_URL}", signing_env: ONCALL_SIGNING_SECRET}
+        - notify: {text: "Attack path on {entity}: {title}", channel: "#soc"}
+```
+
+The full reference (events, conditions, steps, retry settings, deployment) is in
+**[docs/AUTOMATION.md](docs/AUTOMATION.md)**.
+
 ## The dashboard
 
 The dashboard is dark-first, built for 24x7 operations rooms, with TLP marking and local/UTC
@@ -316,7 +412,8 @@ credentials to twenty consoles. See **[docs/MCP.md](docs/MCP.md)**.
 | `python -m lodestar kpis` | Where every KRI comes from, and how to measure the missing ones |
 | `python -m lodestar backup [--out file]` | Online backup of the store |
 | `python -m lodestar serve` | API, dashboard, Slack/Teams endpoints |
-| `python -m lodestar schedule [--tick-minutes 15]` | Wakes every tick, fetches each source on its own cadence, validates ingestion and alerts, posts the brief, writes reports on calendar boundaries |
+| `python -m lodestar schedule [--tick-minutes 15] [--poll-seconds 30]` | The automation worker: runs the pipeline every tick (each source on its own cadence), queues the workflows each run triggers, and drains the automation queue between ticks (verdicts, urgent pushes, retries) |
+| `python -m lodestar automation [list\|status\|drain\|retry JOB]` | Workflows, events and steps in force; queue status; run the queue now; re-queue a dead job |
 | `python -m lodestar check-ingestion [--domain d] [--json] [--full]` | Ingestion sanity test: every source fetched now, PASS / WARN / FAIL, exit 1 on FAIL (nothing stored) |
 | `python -m lodestar mcp [--role analyst] [--org key]` | MCP server over stdio for a local AI client (network clients use `/mcp/` on the API) |
 | `python -m lodestar chat [question]` | Ask the prioritisation agent from the terminal |
@@ -346,6 +443,7 @@ lodestar/
   chatops/             chat engine, Slack, Microsoft Teams, notifier
   scoring.py           explainable LODESTAR Risk Score
   decisions.py         recording human verdicts (role checks, audit, ITSM release)
+  automation.py        workflow automation: events, workflows, allow-listed steps, durable retrying queue
   reporting.py         weekly / monthly / quarterly reports
   api/app.py           REST API, RBAC, webhook ingest, chat endpoints, dashboard
   demo/generator.py    fictional demo data for 8 industries
@@ -379,6 +477,7 @@ only sees aggregates. See [docs/SECURITY.md](docs/SECURITY.md).
 | [SECURITY_REVIEW_2.5.md](docs/SECURITY_REVIEW_2.5.md) | Design and security review findings for 2.5 and how each was handled |
 | [PRODUCTION.md](docs/PRODUCTION.md) | SSO, several organisations, monitoring, backups, upgrades, finding lifecycle, hardening |
 | [HUMAN_IN_THE_LOOP.md](docs/HUMAN_IN_THE_LOOP.md) | Decision desk, decision types, guard-rails |
+| [AUTOMATION.md](docs/AUTOMATION.md) | **Workflow automation**: triggers, events, built-in and custom workflows, steps, retries, dead letter, operations |
 | [CHATOPS.md](docs/CHATOPS.md) | Slack and Teams setup, roles in chat |
 | [FRAUD_MANAGEMENT.md](docs/FRAUD_MANAGEMENT.md) | Cyber-enabled fraud for financial institutions |
 | [EXTERNAL_INTEL.md](docs/EXTERNAL_INTEL.md) | Bug bounty, CERT/ISAC/PSIRT feeds, advisory e-mail, TLP, critical-infrastructure notification |
@@ -403,6 +502,7 @@ Kubernetes cluster, with PostgreSQL), serving one or many organisations. It incl
 * object storage for file drops and reports (S3, Azure Blob, GCS, or any S3-compatible store), and secrets read from files;
 * the optional Claude narrative on the Claude API, Azure AI Foundry, Amazon Bedrock or Google Vertex AI;
 * per-source ingestion cadence, an ingestion sanity test, and continuous ingestion validation with alerts;
+* event-driven workflow automation with a durable, retrying queue (unreleased, see [AUTOMATION.md](docs/AUTOMATION.md));
 * a read-only MCP server for AI assistants, and an adapter for vendor MCP servers;
 * finding lifecycle with history;
 * asset and identity resolution;

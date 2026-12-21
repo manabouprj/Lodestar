@@ -22,6 +22,7 @@ Tables
   decisions        Decision-desk clocks and human verdicts
   escalations      chat escalations already sent (no repeats)
   itsm_tickets     tickets created per action (no duplicates)
+  automation_jobs  workflow automation queue: one row per workflow step, idempotent, retried with back-off
   locks            lease locks (one pipeline run per org at a time)
   audit            append-only audit trail
 """
@@ -85,6 +86,14 @@ MIGRATIONS: list[str] = [
         warnings INTEGER);
     CREATE INDEX IF NOT EXISTS ix_source_runs ON source_runs (org, source_key, at);
     """,
+    # 4 - v2.6: workflow automation queue (lodestar/automation.py)
+    """
+    CREATE TABLE IF NOT EXISTS automation_jobs (job_id TEXT PRIMARY KEY, org TEXT, workflow TEXT, step_index INTEGER,
+        step TEXT, event TEXT, params TEXT, status TEXT, attempts INTEGER DEFAULT 0, next_at TEXT, last_error TEXT,
+        output TEXT, created TEXT, updated TEXT);
+    CREATE INDEX IF NOT EXISTS ix_automation_due ON automation_jobs (status, next_at);
+    CREATE INDEX IF NOT EXISTS ix_automation_org ON automation_jobs (org, created);
+    """,
 ]
 
 
@@ -121,6 +130,13 @@ PG_MIGRATIONS: list[str] = [
     """,
     "",
     "",
+    """
+    CREATE TABLE IF NOT EXISTS automation_jobs (job_id TEXT PRIMARY KEY, org TEXT, workflow TEXT, step_index INTEGER,
+        step TEXT, event TEXT, params TEXT, status TEXT, attempts INTEGER DEFAULT 0, next_at TEXT, last_error TEXT,
+        output TEXT, created TEXT, updated TEXT);
+    CREATE INDEX IF NOT EXISTS ix_automation_due ON automation_jobs (status, next_at);
+    CREATE INDEX IF NOT EXISTS ix_automation_org ON automation_jobs (org, created)
+    """,
 ]
 assert len(PG_MIGRATIONS) == len(MIGRATIONS), "every migration needs a PostgreSQL counterpart"
 
@@ -617,6 +633,94 @@ class Store:
             c.execute("INSERT OR IGNORE INTO itsm_tickets (org, action_id, ref, url, created) VALUES (?,?,?,?,?)",
                       (org, action_id, ref, url, _now().isoformat()))
 
+    # ---- workflow automation queue ------------------------------------------
+    _JOB_COLS = ("job_id", "org", "workflow", "step_index", "step", "event", "params", "status", "attempts", "next_at",
+                 "last_error", "output", "created", "updated")
+
+    def enqueue_job(self, job_id: str, org: str, workflow: str, step_index: int, step: str, event: dict[str, Any],
+                    params: dict[str, Any], at: datetime | None = None) -> bool:
+        """Queue one workflow step. Idempotent: a job id already queued (or done) is not queued again.
+        Returns True when the job is new."""
+        now = _iso(at or _now())
+        with self._lock, self._conn() as c:
+            cur = c.execute("INSERT OR IGNORE INTO automation_jobs (job_id, org, workflow, step_index, step, event, params, "
+                            "status, attempts, next_at, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (job_id, org, workflow, step_index, step, json.dumps(event, default=str),
+                             json.dumps(params, default=str), "queued", 0, now, now, now))
+            return cur.rowcount == 1
+
+    def _job(self, row) -> dict[str, Any]:
+        d = dict(zip(self._JOB_COLS, row, strict=True))
+        for k in ("event", "params", "output"):
+            d[k] = json.loads(d[k]) if d[k] else ({} if k != "output" else None)
+        return d
+
+    def due_jobs(self, now: datetime | None = None, limit: int = 200, stuck_minutes: int = 30) -> list[dict[str, Any]]:
+        """Jobs ready to run: queued, waiting for a retry whose time has come, or 'running' for longer than
+        stuck_minutes (the worker died mid-step)."""
+        now = now or _now()
+        with self._conn() as c:
+            rows = c.execute(f"SELECT {', '.join(self._JOB_COLS)} FROM automation_jobs WHERE "
+                             "(status IN ('queued', 'retry') AND next_at <= ?) OR (status = 'running' AND updated < ?) "
+                             "ORDER BY next_at, created LIMIT ?",
+                             (_iso(now), _iso(now - timedelta(minutes=stuck_minutes)), limit)).fetchall()
+        return [self._job(r) for r in rows]
+
+    def claim_job(self, job_id: str, now: datetime | None = None, stuck_minutes: int = 30) -> bool:
+        """Mark a due job running. False if another worker claimed it first."""
+        now = now or _now()
+        with self._lock, self._conn() as c:
+            cur = c.execute("UPDATE automation_jobs SET status='running', attempts=attempts+1, updated=? WHERE job_id=? "
+                            "AND (status IN ('queued', 'retry') OR (status = 'running' AND updated < ?))",
+                            (_iso(now), job_id, _iso(now - timedelta(minutes=stuck_minutes))))
+            return cur.rowcount == 1
+
+    def finish_job(self, job_id: str, status: str, *, error: str | None = None, output: Any = None,
+                   next_at: datetime | None = None) -> None:
+        now = _now()
+        with self._lock, self._conn() as c:
+            c.execute("UPDATE automation_jobs SET status=?, last_error=?, output=?, next_at=COALESCE(?, next_at), updated=? "
+                      "WHERE job_id=?", (status, (error or None) and str(error)[:1000],
+                                         None if output is None else json.dumps(output, default=str)[:20000],
+                                         _iso(next_at), _iso(now), job_id))
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._conn() as c:
+            row = c.execute(f"SELECT {', '.join(self._JOB_COLS)} FROM automation_jobs WHERE job_id=?", (job_id,)).fetchone()
+        return self._job(row) if row else None
+
+    def list_jobs(self, orgs: list[str] | None = None, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        sql, args = f"SELECT {', '.join(self._JOB_COLS)} FROM automation_jobs WHERE 1=1", []
+        if orgs is not None:
+            if not orgs:
+                return []
+            sql += f" AND org IN ({', '.join('?' for _ in orgs)})"
+            args += list(orgs)
+        if status:
+            sql += " AND status=?"
+            args.append(status)
+        with self._conn() as c:
+            rows = c.execute(sql + " ORDER BY updated DESC LIMIT ?", (*args, limit)).fetchall()
+        return [self._job(r) for r in rows]
+
+    def requeue_job(self, job_id: str) -> bool:
+        """Put a dead or blocked job back in the queue (an operator fixed the cause)."""
+        now = _iso(_now())
+        with self._lock, self._conn() as c:
+            cur = c.execute("UPDATE automation_jobs SET status='queued', attempts=0, next_at=?, updated=? WHERE job_id=? "
+                            "AND status IN ('dead', 'blocked')", (now, now, job_id))
+            return cur.rowcount == 1
+
+    def job_counts(self, orgs: list[str] | None = None) -> dict[str, int]:
+        sql, args = "SELECT status, COUNT(*) FROM automation_jobs", []
+        if orgs is not None:
+            if not orgs:
+                return {}
+            sql += f" WHERE org IN ({', '.join('?' for _ in orgs)})"
+            args = list(orgs)
+        with self._conn() as c:
+            return {r[0]: int(r[1]) for r in c.execute(sql + " GROUP BY status", tuple(args)).fetchall()}
+
     # ---- audit --------------------------------------------------------------
     def audit(self, actor: str, event: str, details: dict[str, Any] | None = None) -> None:
         with self._lock, self._conn() as c:
@@ -637,7 +741,7 @@ class Store:
 
     # ---- maintenance --------------------------------------------------------
     def prune(self, *, closed_findings_days: int = 400, webhook_days: int = 60, audit_days: int = 400,
-              snapshot_days: int = 800, source_runs_days: int = 30) -> dict[str, int]:
+              snapshot_days: int = 800, source_runs_days: int = 30, automation_days: int = 30) -> dict[str, int]:
         now = _now()
         out = {}
         with self._lock, self._conn() as c:
@@ -650,6 +754,9 @@ class Store:
                                          ((now - timedelta(days=snapshot_days)).date().isoformat(),)).rowcount
             out["source_runs"] = c.execute("DELETE FROM source_runs WHERE at < ?",
                                            ((now - timedelta(days=source_runs_days)).isoformat(),)).rowcount
+            out["automation_jobs"] = c.execute("DELETE FROM automation_jobs WHERE status IN ('done', 'skipped', 'blocked') "
+                                               "AND updated < ?",
+                                               ((now - timedelta(days=automation_days)).isoformat(),)).rowcount
         return out
 
     def backup(self, dest: Path | str) -> Path:
