@@ -53,3 +53,7 @@ deadlines and options to your RACI.
   change-board sign-off.
 * Decisions remain visible, marked with the verdict, until the underlying risk clears from the
   source tools. Closing the loop is evidence-based, not a click.
+* Workflow automation ([AUTOMATION.md](AUTOMATION.md)) only moves information and approved work: it alerts,
+  reminds, reports and, for an approved verdict whose ITSM hand-off failed, retries the ticket. It has no
+  step that contains, blocks, resets or changes anything, and its `ticket` step re-checks the stored verdict
+  before submitting.

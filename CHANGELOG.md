@@ -5,6 +5,33 @@ tag on `main`.
 
 ## Unreleased
 
+Workflow automation: work moves from intake to the board without anyone pushing it. Design and operations in
+`docs/AUTOMATION.md`; the end-to-end flow is in the README.
+
+### Added: workflow automation
+
+* **`lodestar/automation.py`**: events (`run.completed`, `decision.raised`, `decision.overdue`,
+  `decision.decided`, `decision.cleared`, `attack_path.new`, `finding.new_today`, `source.alerting`,
+  `source.recovered`, `ingest.received`, `schedule.*`, `run.failed`, `workflow.dead_letter`), declarative
+  workflows (`on`, `when`, `steps`) and an allow-list of steps (`notify`, `webhook`, `ticket`,
+  `alert_decision`, `brief`, `escalate`, `ingestion_alerts`, `reports`, `run_pipeline`, `audit`).
+* **Durable queue** `automation_jobs` (schema version 4, SQLite and PostgreSQL): idempotent job ids from the
+  event key, ordered steps with outputs passed on, exponential back-off, dead letter, recovery of stuck jobs.
+* **Built-in workflows**: the scheduler's alerts, escalations, brief and reports, plus overdue-decision
+  notices, verdict notices, retry of an approved decision's failed ITSM hand-off, cleared-risk notices,
+  failed-run and dead-letter alerts, and an immediate run after an urgent webhook push.
+* `automation:` in `lodestar.yaml` (enable, retries, urgent intake domains, `disable`, custom `workflows`);
+  `lodestar automation list|status|drain|retry`; `GET /api/automation`, `POST /api/automation/jobs/{id}/retry`;
+  `lodestar validate` checks workflows; `schedule --poll-seconds`.
+
+### Changed: workflow automation
+
+* `lodestar schedule` is the automation worker: post-run follow-ups and calendar jobs moved from hard-coded
+  in-memory logic to workflows. The daily brief and reports no longer repeat after a scheduler restart or
+  under `schedule --once` (cron), because their keys are the date.
+* Every stored run queues its events (CLI, API and scheduler alike); recorded verdicts and webhook pushes
+  queue events for the worker. Nightly maintenance prunes finished jobs (`ops.retention.automation_days`).
+
 Large SIEMs: LODESTAR takes alerts, incidents and summaries; the raw logs stay in the SIEM.
 Design and operations in `docs/SIEM_AT_SCALE.md`.
 

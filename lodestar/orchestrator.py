@@ -10,6 +10,9 @@ phase, runs it, computes KRIs/posture and persists the result.
     Phase 3  + SAST, DAST, Brand, AI, DLP, OT, Backup,
              ComplianceMapping                              (full coverage)
     Phase 4  + Narrative (LLM) & quarterly board reporting  (executive & scale)
+
+After a stored run the orchestrator hands the result to workflow automation (lodestar/automation.py), which turns
+what changed into events and queues the matching workflow steps (alerts, escalations, tickets, reports).
 """
 from __future__ import annotations
 
@@ -89,7 +92,22 @@ class Orchestrator:
         if not persist:
             return self._run(persist=False, force=force, scheduled=scheduled)
         with self.store.lease(f"run:{self.settings.org_name}", ttl_seconds=3 * 3600, wait_seconds=lock_wait):
-            return self._run(persist=True, force=force, scheduled=scheduled)
+            prev = self.store.latest_result(self.settings.org_name)
+            started = datetime.now(timezone.utc)
+            result = self._run(persist=True, force=force, scheduled=scheduled)
+        self._automate(prev, result, started)
+        return result
+
+    def _automate(self, prev: PipelineResult | None, result: PipelineResult, started: datetime) -> None:
+        """Hand the stored run to workflow automation: compare it with the previous run and queue the matching
+        workflow steps (docs/AUTOMATION.md). Queuing only - the scheduler runs them. Never fails the run."""
+        from .automation import AutomationEngine, is_enabled
+        if not is_enabled(self.settings):
+            return
+        try:
+            AutomationEngine(self.store, [self.settings], resolve=False).after_run(prev, result, started)
+        except Exception:  # automation must never take down the pipeline
+            log.exception("workflow automation: could not queue events for %s", result.org_name)
 
     def _run(self, persist: bool, force: bool, scheduled: bool = False) -> PipelineResult:
         now = self._now()

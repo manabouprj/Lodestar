@@ -1,6 +1,6 @@
 """Push the focus brief and new urgent decisions to Slack / Teams.
 
-Called by the scheduler after each run:
+Called by the workflow automation steps (lodestar/automation.py), which the scheduler drains:
   * daily brief at chatops.daily_brief_hour (local time)
   * immediately when a run raises new decisions with urgency 'now'
   * per-team queues to chatops.slack.team_channels (optional)
@@ -47,13 +47,18 @@ def daily_brief(result: PipelineResult, cfg: dict[str, Any], only: str | None = 
 def new_urgent(result: PipelineResult, raised: dict[str, datetime], since: datetime, cfg: dict[str, Any]) -> list[dict[str, Any]]:
     fresh = [d for d in result.decisions if d.get("status", "pending") == "pending" and d["urgency"] == "now"
              and raised.get(d["decision_id"]) and raised[d["decision_id"]] >= since]
-    if not fresh:
+    return decision_alert(fresh, result.org_name, cfg)
+
+
+def decision_alert(decisions: list[dict[str, Any]], org_name: str, cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Post decisions that need a human now, with one-tap buttons for the first option (Slack)."""
+    if not decisions:
         return []
-    reply = ChatReply(f"{len(fresh)} new decision(s) need a human now - {result.org_name}",
-                      [_decision_line(d, i) for i, d in enumerate(fresh, 1)],
+    reply = ChatReply(f"{len(decisions)} new decision(s) need a human now - {org_name}",
+                      [_decision_line(d, i) for i, d in enumerate(decisions, 1)],
                       [], cfg.get("dashboard_url"), "alert")
     from .engine import Button
-    reply.buttons = [Button(d["options"][0][:75], d["decision_id"], d["options"][0]) for d in fresh[:3]]
+    reply.buttons = [Button(d["options"][0][:75], d["decision_id"], d["options"][0]) for d in decisions[:3]]
     return send(reply, cfg)
 
 

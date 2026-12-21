@@ -18,6 +18,9 @@ Webhook ingestion (POST /api/ingest/{domain}?org=<key>) is authenticated with an
 Ops: /healthz (liveness), /readyz (store + data freshness), /metrics (Prometheus, LODESTAR_METRICS_TOKEN).
 MCP: /mcp/ - read-only Model Context Protocol server for AI assistants and agents (lodestar/mcp_server.py),
 same principals, roles and organisation scoping as the REST API; mcp.enabled: false switches it off.
+Automation: GET /api/automation (analyst) shows workflows, queue counts and recent jobs; POST
+/api/automation/jobs/{id}/retry (ciso) re-queues a dead or blocked job. Verdicts and webhook pushes queue events
+for the scheduler, which runs the workflows (docs/AUTOMATION.md).
 """
 from __future__ import annotations
 
@@ -740,6 +743,33 @@ def audit(limit: int = Query(200, le=2000), p: Principal = Depends(need("ciso"))
     return get_store().recent_audit(limit)
 
 
+@app.get("/api/automation")
+def automation_status(org: Optional[str] = None, status: Optional[str] = None, limit: int = Query(100, le=1000),
+                      p: Principal = Depends(need("analyst"))):
+    """Workflow automation: the workflows in force, queue counts and recent jobs for the organisations you see."""
+    from ..automation import EVENTS, STEP_HELP, workflows_for
+    ts = {k: t for k, t in get_tenants().items() if p.can_see(k) and (org is None or k == org)}
+    if not ts:
+        raise HTTPException(404, f"Unknown or not permitted org '{org}'")
+    names = [t.org_name for t in ts.values()]
+    return {"workflows": {k: [w.summary() for w in workflows_for(t)] for k, t in ts.items()},
+            "events": EVENTS, "steps": STEP_HELP, "counts": get_store().job_counts(names),
+            "jobs": get_store().list_jobs(names, status, limit)}
+
+
+@app.post("/api/automation/jobs/{job_id}/retry")
+def automation_retry(job_id: str, p: Principal = Depends(need("ciso"))):
+    """Put a dead or blocked job back in the queue after fixing its cause (audit-logged)."""
+    job = get_store().get_job(job_id)
+    visible = {t.org_name for k, t in get_tenants().items() if p.can_see(k)}
+    if not job or job["org"] not in visible:
+        raise HTTPException(404, "Job not found")
+    if not get_store().requeue_job(job_id):
+        raise HTTPException(409, f"Job is {job['status']}; only dead or blocked jobs can be retried")
+    get_store().audit(p.actor, "automation_retry", {"job_id": job_id, "org": job["org"], "workflow": job["workflow"]})
+    return {"job_id": job_id, "status": "queued"}
+
+
 @app.get("/api/agents")
 def agents(p: Principal = Depends(need("exec"))):
     from ..catalog import agent_catalog
@@ -840,4 +870,18 @@ async def ingest(domain: Domain, request: Request):
     n = get_store().upsert_webhook(domain.value, items, org=org_name) if items else 0
     get_store().set_webhook_health(domain.value, health, org=org_name)
     get_store().audit("webhook", "ingest", {"domain": domain.value, "items": n, "org": org_name})
+    if n:
+        _queue_intake(org_name, domain.value, n)
     return JSONResponse({"accepted": n}, status_code=202)
+
+
+def _queue_intake(org_name: str, domain: str, items: int) -> None:
+    """ingest.received for workflow automation: one event per org + domain per 5 minutes (a burst of pushes
+    becomes one early run of the urgent-intake workflow)."""
+    from ..automation import Event, enqueue_event
+    try:
+        enqueue_event(get_store(), Event("ingest.received", org_name, f"{domain}@{int(time.time() // 300)}",
+                                         {"domain": domain, "items": items}))
+    except Exception as exc:  # intake is accepted even if the automation queue is unavailable
+        import logging
+        logging.getLogger("lodestar").warning("automation: could not queue ingest.received: %s", redact(exc))

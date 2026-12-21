@@ -7,7 +7,8 @@
   python -m lodestar report --period weekly|monthly|quarterly|all [--org slug]
   python -m lodestar export-dashboard --out dist/dashboard.html
   python -m lodestar serve [--host 0.0.0.0 --port 8080]
-  python -m lodestar schedule [--tick-minutes 15]    # long-running: per-source cadence, ingestion alerts, reports
+  python -m lodestar schedule [--tick-minutes 15]    # long-running: runs, workflow automation queue, reports
+  python -m lodestar automation [list|status|drain|retry JOB]   # workflows, queue, run the queue now, retry
   python -m lodestar chat ["what needs attention now"]   # talk to the prioritisation agent (same engine as Slack/Teams)
   python -m lodestar notify [--channel slack|teams|stdout]  # push the focus brief
   python -m lodestar init                 # generate a live config: org, industry, SIEM-first connectors, .env secrets
@@ -182,77 +183,60 @@ def cmd_serve(args) -> int:
 
 
 def cmd_schedule(args) -> int:
-    """Long-running scheduler for every organisation. Every tick (default 15 min) the pipeline runs and each
-    ingestion source is fetched only when its own cadence is due (interval_minutes, or the domain default -
-    docs/INGESTION_OPERATIONS.md); the IngestionMonitorAgent validates every source and failing / stale
-    sources are alerted. Reports on calendar boundaries (weekly = Monday, monthly = 1st, quarterly = 1st of
-    Jan/Apr/Jul/Oct, local time); chat brief, new-urgent alerts and escalations; nightly prune + backup."""
+    """Long-running scheduler and automation worker for every organisation.
+
+    Every tick (default 15 min) the pipeline runs and each ingestion source is fetched only when its own cadence is
+    due (interval_minutes, or the domain default - docs/INGESTION_OPERATIONS.md). Each stored run is handed to
+    workflow automation (lodestar/automation.py, docs/AUTOMATION.md), which queues the workflows its changes match:
+    ingestion alerts, urgent-decision alerts, escalations, overdue notices, cleared-risk notices. The calendar adds
+    the daily brief (chatops.daily_brief_hour) and weekly / monthly / quarterly reports (local time). Between ticks
+    the queue is drained every --poll-seconds: verdicts from the dashboard / Slack / Teams, early runs after urgent
+    webhook pushes, and retries with back-off. Nightly: prune + backup. --once = one tick and one drain (cron)."""
     import time
 
+    from .automation import AutomationEngine, Event, is_enabled
     from .orchestrator import Orchestrator
-    from .reporting import write_reports
     from .store import LockBusy, open_store
     tenants = _tenants(args)
     base = tenants[0]
     store = open_store(base)
-    last_report_day: dict[str, object] = {}
-    last_brief_day: dict[str, object] = {}
+    engine = AutomationEngine(store, tenants)
     last_maint = None
     tick = args.interval_hours * 60 if args.interval_hours else args.tick_minutes
     tick = max(5.0, float(tick))
-    print(f"LODESTAR scheduler: tick every {tick:g} min, {len(tenants)} organisation(s); sources follow their own cadence",
-          flush=True)
+    poll = max(5.0, float(args.poll_seconds))
+
+    def drain() -> None:
+        for r in engine.drain():
+            extra = f" ({r['error'][:160]})" if r.get("error") else ""
+            print(f"  automation {r['org']}: {r['workflow']}/{r['step']} on {r['event']} -> {r['status']}{extra}", flush=True)
+
+    print(f"LODESTAR scheduler: tick every {tick:g} min, automation queue every {poll:g} s, {len(tenants)} "
+          f"organisation(s); sources follow their own cadence", flush=True)
     while True:
         loop_started = time.monotonic()
         for s in tenants:
             try:
-                started = datetime.now(timezone.utc)
-                res = Orchestrator(s, store=store).run(lock_wait=0, scheduled=True)
-                cfg = s.chatops or {}
-                icfg = s.raw.get("ingestion") or {}
-                from .chatops import notifier
-                if notifier.channels(cfg) or (icfg.get("alerts") or {}).get("webhook_url"):
-                    for r in notifier.ingestion_alerts(res, store, icfg, cfg, datetime.now(timezone.utc)):
-                        print("  ingestion alert:", r, flush=True)
+                res = Orchestrator(s, store=store).run(lock_wait=0, scheduled=True)     # queues the run's events
                 ing = res.data_quality.get("ingestion") or {}
                 for t in ing.get("transitions") or []:
                     print(f"  ingestion {t['source']}: {t['from']} -> {t['to']} {t['detail']}", flush=True)
-                if cfg:
-                    if notifier.channels(cfg):
-                        if cfg.get("alert_on_new_now_decisions", True):
-                            raised = {k: v["first_raised"] for k, v in store.decision_state(res.org_name).items()}
-                            for r in notifier.new_urgent(res, raised, started, cfg):
-                                print("  chat alert:", r, flush=True)
-                        for r in notifier.escalate(res, store, cfg, datetime.now(timezone.utc)):
-                            print("  escalation:", r, flush=True)
-                        if datetime.now().hour >= int(cfg.get("daily_brief_hour", 7)) and \
-                                last_brief_day.get(s.org_key) != datetime.now().date():
-                            for r in notifier.daily_brief(res, cfg):
-                                print("  daily brief:", r, flush=True)
-                            last_brief_day[s.org_key] = datetime.now().date()
                 fetched = sum(1 for v in (res.data_quality.get("sources") or {}).values() if v.get("status") != "skipped")
                 print(f"[{datetime.now().isoformat(timespec='seconds')}] {s.org_key}: run ok, posture "
                       f"{res.snapshot.posture_score} today {res.snapshot.open_by_horizon['today']}, sources fetched "
                       f"{fetched}/{len(res.data_quality.get('sources') or {})}, ingestion {ing.get('states', {})}", flush=True)
-                today = datetime.now().date()
-                if today != last_report_day.get(s.org_key):
-                    periods = []
-                    if today.weekday() == 0:
-                        periods.append("weekly")
-                    if today.day == 1:
-                        periods.append("monthly")
-                        if today.month in (1, 4, 7, 10):
-                            periods.append("quarterly")
-                    if periods:
-                        write_reports(res, s.reports_dir, tuple(periods), llm_cfg=s.llm,
-                                      publish_url=s.reports_publish_url)
-                        print(f"  reports written: {periods}", flush=True)
-                    last_report_day[s.org_key] = today
             except LockBusy:
                 print(f"[{datetime.now().isoformat(timespec='seconds')}] {s.org_key}: run in progress elsewhere - skipped",
                       flush=True)
             except Exception as exc:  # keep the scheduler alive; failures are visible in logs, audit and /metrics
                 print(f"[{datetime.now().isoformat(timespec='seconds')}] {s.org_key}: run FAILED: {redact(exc)}", file=sys.stderr, flush=True)
+                if is_enabled(s):
+                    now = datetime.now(timezone.utc)
+                    engine.emit(Event("run.failed", s.org_name, now.strftime("%Y-%m-%dT%H"),
+                                      {"error": f"{type(exc).__name__}: {redact(exc)}"[:400]}, now))
+            if is_enabled(s):
+                engine.calendar(s)                       # daily brief, weekly / monthly / quarterly reports
+        drain()
         if last_maint != datetime.now().date():
             try:
                 ops = base.raw.get("ops") or {}
@@ -268,7 +252,13 @@ def cmd_schedule(args) -> int:
             last_maint = datetime.now().date()
         if args.once:
             return 0
-        time.sleep(max(1.0, tick * 60 - (time.monotonic() - loop_started)))   # tick-aligned, not tick + run time
+        deadline = loop_started + tick * 60                  # tick-aligned, not tick + run time
+        while (left := deadline - time.monotonic()) > 0:
+            time.sleep(max(1.0, min(poll, left)))
+            try:
+                drain()
+            except Exception as exc:
+                print(f"  automation FAILED: {redact(exc)}", file=sys.stderr, flush=True)
 
 
 def _rotate_backups(folder: Path, keep: int) -> None:
@@ -346,6 +336,53 @@ def cmd_notify(args) -> int:
     return 0
 
 
+def cmd_automation(args) -> int:
+    """Workflow automation: what is configured, what is queued, run the queue now, retry a dead job."""
+    from .automation import EVENTS, STEP_HELP, AutomationEngine, resolve_org_name, workflows_for
+    from .store import open_store
+    tenants = [resolve_org_name(t) for t in _tenants(args)]
+    store = open_store(tenants[0])
+    if args.action == "list":
+        for t in tenants:
+            print(f"{t.org_name}:")
+            for w in workflows_for(t):
+                when = f" when {w.when}" if w.when else ""
+                print(f"  {w.name:28s} on {', '.join(w.on)}{when} -> {' > '.join(s['do'] for s in w.steps)}"
+                      f"{'' if w.builtin else '  (configured)'}")
+        print("\nevents:")
+        for k, v in EVENTS.items():
+            print(f"  {k:22s} {v}")
+        print("steps:")
+        for k, v in STEP_HELP.items():
+            print(f"  {k:18s} {v}")
+        return 0
+    if args.action == "status":
+        names = [t.org_name for t in tenants]
+        print("queue:", store.job_counts(names) or "empty")
+        for j in store.list_jobs(names, args.status, args.limit):
+            err = f"  {j['last_error'][:120]}" if j.get("last_error") else ""
+            print(f"  {j['updated'][:19]}  {j['status']:8s} {j['job_id']}  {j['org']}: {j['workflow']}/{j['step']} "
+                  f"on {j['event'].get('type')} (attempt {j['attempts']}){err}")
+        return 0
+    if args.action == "drain":
+        out = AutomationEngine(store, tenants).drain()
+        for r in out:
+            print(f"  {r['org']}: {r['workflow']}/{r['step']} on {r['event']} -> {r['status']}"
+                  f"{'  ' + r['error'][:160] if r.get('error') else ''}")
+        print(f"{len(out)} job(s) handled")
+        return 0
+    if args.action == "retry":
+        if not args.job_id:
+            print("usage: lodestar automation retry JOB-...", file=sys.stderr)
+            return 2
+        ok = store.requeue_job(args.job_id)
+        if ok:
+            store.audit("cli", "automation_retry", {"job_id": args.job_id})
+        print("queued again - runs at the next drain" if ok else "not found, or not dead / blocked")
+        return 0 if ok else 1
+    return 2
+
+
 def cmd_validate(args) -> int:
     from .agents.connectors.adapters import REGISTRY
     from .agents.connectors.domains import SPECS
@@ -391,6 +428,13 @@ def cmd_validate(args) -> int:
     missing_mand = [m for m in vert.mandatory_domains if not (s.connectors.get(m) and s.connectors[m].enabled)]
     if missing_mand:
         print(f"[WARN] mandatory controls for {vert.name} not enabled: {missing_mand}")
+    from . import automation
+    auto_problems = automation.validate(s)
+    for p in auto_problems:
+        print(f"[FAIL] automation: {p}")
+    ok &= not auto_problems
+    if not auto_problems:
+        print(f"[ OK ] automation: {len(automation.workflows_for(s))} workflow(s) active")
     if s.mode == "live":
         if not os.environ.get("LODESTAR_API_KEYS"):
             ok = False
@@ -695,8 +739,14 @@ def main(argv=None) -> int:
     sc.add_argument("--tick-minutes", type=float, default=15.0,
                     help="how often to wake up; each source is still fetched only on its own cadence (default 15)")
     sc.add_argument("--interval-hours", type=float, help=argparse.SUPPRESS)   # v2.1 compatibility: tick in hours
+    sc.add_argument("--poll-seconds", type=float, default=30.0,
+                    help="how often the automation queue is drained between ticks (default 30)")
     sc.add_argument("--once", action="store_true"); sc.add_argument("--org")
     sc.set_defaults(fn=cmd_schedule, phase=None, dataset=None)
+    au = sub.add_parser("automation", help="workflow automation: list workflows, queue status, drain now, retry a job")
+    au.add_argument("action", nargs="?", default="list", choices=["list", "status", "drain", "retry"])
+    au.add_argument("job_id", nargs="?"); au.add_argument("--org"); au.add_argument("--status")
+    au.add_argument("--limit", type=int, default=30); au.set_defaults(fn=cmd_automation, phase=None, dataset=None)
     bk = sub.add_parser("backup", help="online backup of the SQLite store"); bk.add_argument("--out")
     bk.set_defaults(fn=cmd_backup, phase=None, dataset=None)
     v = sub.add_parser("validate"); v.add_argument("--phase", type=int); v.set_defaults(fn=cmd_validate, dataset=None)
