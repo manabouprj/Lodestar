@@ -743,15 +743,22 @@ def audit(limit: int = Query(200, le=2000), p: Principal = Depends(need("ciso"))
     return get_store().recent_audit(limit)
 
 
+def _automation_orgs(p: Principal) -> set[str]:
+    """Organisation names whose automation jobs this principal may see: configured tenants and stored results
+    (a demo dataset names its own organisation), scoped like every other endpoint."""
+    names = {t.org_name for k, t in get_tenants().items() if p.can_see(k)}
+    return names | {o for o in get_store().list_orgs() if p.can_see(slug(o))}
+
+
 @app.get("/api/automation")
 def automation_status(org: Optional[str] = None, status: Optional[str] = None, limit: int = Query(100, le=1000),
                       p: Principal = Depends(need("analyst"))):
     """Workflow automation: the workflows in force, queue counts and recent jobs for the organisations you see."""
     from ..automation import EVENTS, STEP_HELP, workflows_for
     ts = {k: t for k, t in get_tenants().items() if p.can_see(k) and (org is None or k == org)}
-    if not ts:
+    names = [o for o in _automation_orgs(p) if org is None or slug(o) == org]
+    if not ts and not names:
         raise HTTPException(404, f"Unknown or not permitted org '{org}'")
-    names = [t.org_name for t in ts.values()]
     return {"workflows": {k: [w.summary() for w in workflows_for(t)] for k, t in ts.items()},
             "events": EVENTS, "steps": STEP_HELP, "counts": get_store().job_counts(names),
             "jobs": get_store().list_jobs(names, status, limit)}
@@ -761,8 +768,7 @@ def automation_status(org: Optional[str] = None, status: Optional[str] = None, l
 def automation_retry(job_id: str, p: Principal = Depends(need("ciso"))):
     """Put a dead or blocked job back in the queue after fixing its cause (audit-logged)."""
     job = get_store().get_job(job_id)
-    visible = {t.org_name for k, t in get_tenants().items() if p.can_see(k)}
-    if not job or job["org"] not in visible:
+    if not job or job["org"] not in _automation_orgs(p):
         raise HTTPException(404, "Job not found")
     if not get_store().requeue_job(job_id):
         raise HTTPException(409, f"Job is {job['status']}; only dead or blocked jobs can be retried")
