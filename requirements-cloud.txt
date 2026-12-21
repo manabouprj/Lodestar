@@ -29,7 +29,7 @@ psycopg-pool==3.3.4
 psycopg==3.3.10
 pyasn1==0.6.5
 pyasn1_modules==0.4.2
-python-dateutil==2.9.0.post0
+python-dateutil==4.0.0
 requests==2.34.2
 s3transfer==0.19.3
 six==1.17.0
