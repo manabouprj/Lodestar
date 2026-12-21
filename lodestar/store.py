@@ -650,7 +650,7 @@ class Store:
             return cur.rowcount == 1
 
     def _job(self, row) -> dict[str, Any]:
-        d = dict(zip(self._JOB_COLS, row))
+        d = dict(zip(self._JOB_COLS, row, strict=True))
         for k in ("event", "params", "output"):
             d[k] = json.loads(d[k]) if d[k] else ({} if k != "output" else None)
         return d
