@@ -84,7 +84,7 @@ pyjwt==2.15.1
     #   mcp
 python-dotenv==1.2.4
     # via uvicorn
-python-multipart==0.0.32
+python-multipart==0.0.36
     # via
     #   -r requirements.in
     #   mcp
