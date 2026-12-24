@@ -10,7 +10,7 @@ boto3==1.44.23
 botocore==1.44.23
 charset-normalizer==3.5.3
 docstring_parser==0.18.0
-google-api-core==2.46.1
+google-api-core==2.46.2
 google-auth==2.63.6
 google-cloud-core==2.9.2
 google-cloud-storage==3.18.1
