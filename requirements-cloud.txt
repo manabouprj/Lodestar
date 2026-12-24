@@ -2,7 +2,7 @@
 # PostgreSQL storage; Claude on Anthropic API, Azure AI Foundry, Amazon Bedrock or Google Vertex AI;
 # object storage on S3 / S3-compatible, Azure Blob and Google Cloud Storage.
 # Same versions the test suite runs against; bump together with requirements.txt.
-anthropic==2.22.0
+anthropic==2.23.0
 azure-core==1.41.0
 azure-identity==1.27.1
 azure-storage-blob==12.31.1
