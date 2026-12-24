@@ -9,6 +9,10 @@ updates:
     groups:
       web: {patterns: ["fastapi", "starlette", "uvicorn", "pydantic*", "httpx", "httpcore"]}
     labels: [dependencies]
+    ignore:
+      # botocore (cloud extra) pins python-dateutil<3.0.0, so the 4.x bump is unresolvable - skip majors
+      - dependency-name: "python-dateutil"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions      # SHA-pinned actions in .github/workflows
     directory: "/"
     schedule: {interval: weekly, day: monday}
@@ -19,3 +23,7 @@ updates:
     directory: "/"
     schedule: {interval: weekly, day: monday}
     labels: [dependencies]
+    ignore:
+      # stay on the supported CPython minor; skip premature major base-image jumps (e.g. 3.15-slim)
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major"]

@@ -1,0 +1,36 @@
+name: dependabot-relock
+# Dependabot refreshes the pip lock with plain pip-compile, which drops the platform
+# markers that scripts/lock.py applies (e.g. uvloop's non-Windows marker). Without them
+# `pip install -r requirements.txt` fails on Windows and tests/test_packaging fails in CI.
+# This job re-applies the markers on Dependabot's pip PRs and commits the fix back.
+#
+# Note: the fix is pushed with the default GITHUB_TOKEN, which - by GitHub's design, to
+# avoid loops - does not itself start a new CI run. `main` is unprotected, so a maintainer
+# can merge the corrected PR directly. For hands-off re-runs, push with a PAT or deploy key.
+on:
+  pull_request:
+permissions:
+  contents: write
+jobs:
+  relock:
+    if: ${{ github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/pip/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1          # v7.0.1
+        with:
+          ref: ${{ github.head_ref }}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97      # v7.0.0
+        with: {python-version: "3.12"}
+      - name: re-apply platform markers (scripts/lock.py)
+        run: python scripts/lock.py --markers-only
+      - name: commit the marker fix if the lock changed
+        run: |
+          if ! git diff --quiet -- requirements.txt; then
+            git config user.name  "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "ci: re-apply platform markers after Dependabot (scripts/lock.py --markers-only)"
+            git push
+          else
+            echo "requirements.txt already carries the platform markers - nothing to do"
+          fi
