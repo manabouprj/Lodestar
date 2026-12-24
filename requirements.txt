@@ -20,7 +20,7 @@ attrs==26.1.0
     # via
     #   jsonschema
     #   referencing
-certifi==2026.7.22
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
@@ -64,7 +64,7 @@ mcp==2.3.0
     # via -r requirements.in
 mcp-types==2.3.0
     # via mcp
-opentelemetry-api==1.45.0
+opentelemetry-api==1.45.3
     # via
     #   fastapi
     #   mcp

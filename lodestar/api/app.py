@@ -29,6 +29,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -222,13 +223,18 @@ app.mount("/mcp", MCP_GATE)
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     t0 = time.perf_counter()
+    # Per-response CSP nonce: lets inline <script> run without 'unsafe-inline'
+    # (which would defeat CSP's XSS protection). Routes that emit an inline
+    # script read request.state.csp_nonce and echo it on the <script> tag.
+    nonce = secrets.token_urlsafe(16)
+    request.state.csp_nonce = nonce
     resp = await call_next(request)
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
     resp.headers.setdefault("Cache-Control", "no-store")
     resp.headers.setdefault("Content-Security-Policy",
-                            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' "
+                            f"default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline' "
                             "https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; "
                             "connect-src 'self'; frame-ancestors 'none'")
     if _secure_cookies():
@@ -408,7 +414,8 @@ def dashboard(request: Request):
         return RedirectResponse("/login")
     res = _results(get_store(), p)
     payloads = [build_payload(r) for r in res.values()]
-    return render_dashboard(payloads, demo=s.mode == "demo", api=True)
+    return render_dashboard(payloads, demo=s.mode == "demo", api=True,
+                            nonce=getattr(request.state, "csp_nonce", None))
 
 
 @app.get("/api/orgs")
